@@ -2,21 +2,13 @@
 
 133 local file, media, data, and developer tools built with [Blood](https://github.com/anomalyco/blood).
 
-All tool code is in [`core/`](core) with `caps: []`. It cannot use the network, read files on its own, or run system commands. The same code builds into three outputs:
+All tool code runs with `caps: []` (no network, file, or system access). Everything runs locally on your device and works offline.
 
-- **Website and offline PWA** (`web/`): compiles to WebAssembly (`wasm32-unknown-unknown`) with 0 host imports. Works offline after the first load.
-- **CLI** (`cli/`): a single binary that reads files, `--text`, or standard input.
-- **Desktop app** (`desktop/`): a native window built with Blood's `pkg/ui`.
+## Ways to use it
 
-## Project structure
-
-```text
-core/       tool logic (caps: []) and tests
-wasm/       WebAssembly export layer (0 imports)
-cli/        command-line tool
-desktop/    native desktop app
-web/        static site, offline service worker, and _headers
-```
+- **Website (works offline):** Runs in the browser using WebAssembly (`web/hemokit.wasm`) with 0 host imports. After the first page load, the service worker caches all files so it works with no internet connection. You can also install it as an app from your browser.
+- **CLI:** A single native binary (`bin/hemokit`) that reads files, `--text`, or standard input.
+- **Desktop app (optional):** A native window (`bin/hemokit-desktop`) built with Blood's `pkg/ui` using the same core code.
 
 ## Tools (133 total)
 
@@ -42,8 +34,14 @@ Needs Blood `0.0.30` and `wasm-ld` (`brew install lld` on macOS).
 
 ```sh
 make test     # run tests
-make build    # build bin/hemokit, web/hemokit.wasm, and bin/hemokit-desktop
-make serve    # start local web server at http://localhost:8088
+make build    # build CLI, WebAssembly, and desktop app
+make serve    # run web app locally at http://localhost:8088
+```
+
+Run the desktop app:
+
+```sh
+./bin/hemokit-desktop
 ```
 
 ## CLI examples
