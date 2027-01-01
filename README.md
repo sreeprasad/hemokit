@@ -1,24 +1,24 @@
 # hemokit
 
-A local-first collection of 133 file, media, data, and developer utilities written in [Blood](https://github.com/anomalyco/blood).
+133 local file, media, data, and developer tools built with [Blood](https://github.com/anomalyco/blood).
 
-Every tool engine lives in [`core/`](core) with `caps: []` (no network, filesystem, env, or process access). The same core compiles to four targets:
+All tool code is in [`core/`](core) with `caps: []`. It cannot use the network, read files on its own, or run system commands. The same code builds into three outputs:
 
-- **Web / PWA** (`web/`): compiled to `wasm32-unknown-unknown` with zero WASM host imports (`WebAssembly.Module.imports(mod).length === 0`), cached offline via a service worker.
-- **CLI** (`cli/`): single native binary reading from files, `--text`, or stdin.
-- **Desktop** (`desktop/`): native window built with Blood's `pkg/ui`.
+- **Website and offline PWA** (`web/`): compiles to WebAssembly (`wasm32-unknown-unknown`) with 0 host imports. Works offline after the first load.
+- **CLI** (`cli/`): a single binary that reads files, `--text`, or standard input.
+- **Desktop app** (`desktop/`): a native window built with Blood's `pkg/ui`.
 
-## Layout
+## Project structure
 
 ```text
-core/       caps: [] tool implementations and unit tests
-wasm/       wasm32-unknown-unknown cdylib wrapper (0 imports)
-cli/        native command-line interface
-desktop/    native GUI using pkg/ui and pkg/ui/app
-web/        static frontend, service worker, and Cloudflare Pages _headers
+core/       tool logic (caps: []) and tests
+wasm/       WebAssembly export layer (0 imports)
+cli/        command-line tool
+desktop/    native desktop app
+web/        static site, offline service worker, and _headers
 ```
 
-## Tools (133 across 13 categories)
+## Tools (133 total)
 
 | Category | Tools |
 |---|---|
@@ -36,17 +36,17 @@ web/        static frontend, service worker, and Cloudflare Pages _headers
 | **Business** (5) | `margin-calc`, `loan-calc`, `discount-calc`, `compound-interest`, `invoice-html` |
 | **Social** (5) | `qr-svg`, `utm-builder`, `og-tags`, `svg-badge`, `ascii-table` |
 
-## Building from source
+## Build and run
 
-Requires Blood `0.0.30` and `wasm-ld` (`brew install lld` on macOS).
+Needs Blood `0.0.30` and `wasm-ld` (`brew install lld` on macOS).
 
 ```sh
-make test     # run Blood unit tests
-make build    # builds bin/hemokit, web/hemokit.wasm, bin/hemokit-desktop
-make serve    # serves web/ at http://localhost:8088
+make test     # run tests
+make build    # build bin/hemokit, web/hemokit.wasm, and bin/hemokit-desktop
+make serve    # start local web server at http://localhost:8088
 ```
 
-## CLI usage
+## CLI examples
 
 ```sh
 ./bin/hemokit list
@@ -57,7 +57,9 @@ echo '{"a":1}' | ./bin/hemokit json-format
 ./bin/hemokit bin-inspect ./bin/hemokit
 ```
 
-## Verifying the WASM build
+## Check WebAssembly imports
+
+Run this command to confirm `web/hemokit.wasm` has 0 imports:
 
 ```sh
 node -e '
@@ -65,13 +67,19 @@ const fs = require("fs");
 const mod = new WebAssembly.Module(fs.readFileSync("web/hemokit.wasm"));
 console.log(WebAssembly.Module.imports(mod));
 '
-# []
 ```
 
-## Deploying
+Output: `[]`
 
-`web/` is self-contained static output. On Cloudflare Pages, leave the build command empty and set the output directory to `web`. `web/_headers` configures `application/wasm`, cache headers, and `connect-src 'self'`.
+## Deploy on Cloudflare Pages
+
+The `web/` folder contains all static files needed for hosting.
+
+- Build command: *(leave empty)*
+- Build output directory: `web`
+
+`web/_headers` sets the `application/wasm` MIME type, cache rules, and a `connect-src 'self'` Content Security Policy.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
