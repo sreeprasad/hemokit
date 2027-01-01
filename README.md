@@ -1,4 +1,6 @@
-# hemokit
+# HemoKit
+
+![HemoKit web app](docs/screenshot.jpg)
 
 133 local file, media, data, and developer tools built with [Blood](https://github.com/anomalyco/blood).
 
