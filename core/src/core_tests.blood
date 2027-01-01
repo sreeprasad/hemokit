@@ -1,0 +1,244 @@
+namespace hemokit_core
+
+test "json format and minify roundtrip" {
+    let formatted = run_tool_text("json-format", "{\"a\":1,\"b\":[true,false]}", "2")?
+    assert(formatted.text.contains("\n  \"a\": 1"))
+    let mini = run_tool_text("json-minify", formatted.text, "")?
+    assert(mini.text == "{\"a\":1,\"b\":[true,false]}")
+}
+
+test "csv to json and back" {
+    let j = run_tool_text("csv-to-json", "name,role\nAlice,admin\nBob,dev", ",")?
+    assert(j.text.contains("\"Alice\""))
+    let c = run_tool_text("json-to-csv", j.text, "")?
+    assert(c.text.contains("name,role"))
+    assert(c.text.contains("Alice,admin"))
+}
+
+test "png scrub strips tEXt chunk and trailing bytes" {
+    // Build minimal synthetic PNG: sig + IHDR + tEXt (secret) + IEND + trailing polyglot
+    let b = std.bytes.Bytes.new()
+    // 8-byte PNG signature
+    b.push_byte(137)
+    b.push_byte(80)
+    b.push_byte(78)
+    b.push_byte(71)
+    b.push_byte(13)
+    b.push_byte(10)
+    b.push_byte(26)
+    b.push_byte(10)
+    // IHDR (13 bytes)
+    b.push_u32_be(13)
+    b.push_str("IHDR")
+    b.push_u32_be(1)
+    b.push_u32_be(1)
+    b.push_byte(8)
+    b.push_byte(2)
+    b.push_byte(0)
+    b.push_byte(0)
+    b.push_byte(0)
+    b.push_u32_be(0)
+    // tEXt metadata chunk ("GPS=37.77")
+    b.push_u32_be(9)
+    b.push_str("tEXt")
+    b.push_str("GPS=37.77")
+    b.push_u32_be(0)
+    // IEND
+    b.push_u32_be(0)
+    b.push_str("IEND")
+    b.push_u32_be(0)
+    // Trailing polyglot bytes
+    b.push_str("HIDDEN_ZIP_PAYLOAD")
+
+    let v = std.bytes.Bytes.into_vec(move b)
+    let inspected = run_tool_bytes("png-inspect", v.view_of(), "")?
+    assert(inspected.text.contains("GPS=37.77"))
+    assert(inspected.text.contains("18 trailing byte(s)"))
+
+    let scrubbed = run_tool_bytes("png-scrub", v.view_of(), "")?
+    assert(scrubbed.is_binary)
+    assert(scrubbed.bytes.len() == 8 + 25 + 12)
+    // Re-inspecting scrubbed PNG must show 0 metadata & 0 trailing bytes
+    let reinspect = run_tool_bytes("png-inspect", scrubbed.bytes.view_of(), "")?
+    assert(reinspect.text.contains("0 removable metadata/private chunk(s), 0 trailing byte(s)"))
+}
+
+test "jpeg scrub strips APP1 EXIF and COM" {
+    let b = std.bytes.Bytes.new()
+    // SOI
+    b.push_byte(255)
+    b.push_byte(216)
+    // APP1 EXIF (length 8 including 2-byte length)
+    b.push_byte(255)
+    b.push_byte(225)
+    b.push_u16_be(8)
+    b.push_str("Exif00")
+    // COM comment (length 6)
+    b.push_byte(255)
+    b.push_byte(254)
+    b.push_u16_be(6)
+    b.push_str("hi!!")
+    // SOS + 2 bytes + EOI + trailing
+    b.push_byte(255)
+    b.push_byte(218)
+    b.push_byte(1)
+    b.push_byte(2)
+    b.push_byte(255)
+    b.push_byte(217)
+    b.push_str("TRAIL")
+
+    let v = std.bytes.Bytes.into_vec(move b)
+    let scrubbed = run_tool_bytes("jpeg-scrub", v.view_of(), "")?
+    assert(scrubbed.is_binary)
+    // Only SOI (2) + SOS (2) + 2 scan bytes + EOI (2) = 8 bytes remain
+    assert(scrubbed.bytes.len() == 8)
+}
+
+test "svg sanitize strips script and events" {
+    let dirty = "<svg onload=\"alert(1)\"><script>evil()</script><circle cx=\"5\" onclick=\"x()\"/><a href=\"javascript:boom()\">x</a></svg>"
+    let clean = run_tool_text("svg-sanitize", dirty, "")?
+    assert(!clean.text.contains("<script"))
+    assert(!clean.text.contains("onload"))
+    assert(!clean.text.contains("onclick"))
+    assert(!clean.text.contains("javascript:"))
+    assert(clean.text.contains("<circle"))
+}
+
+test "pii redact catches secrets email ip and jwt" {
+    let sample = "Email bob@test.org IP 10.0.0.1 key sk-1234567890abcdef12345"
+    let r = run_tool_text("pii-redact", sample, "")?
+    assert(!r.text.contains("bob@test.org"))
+    assert(!r.text.contains("10.0.0.1"))
+    assert(!r.text.contains("sk-1234567890"))
+    assert(r.text.contains("[REDACTED:EMAIL]"))
+    assert(r.text.contains("[REDACTED:IPV4]"))
+    assert(r.text.contains("[REDACTED:SECRET]"))
+}
+
+test "crypto hash hmac jwt and encodings" {
+    let h = run_tool_text("hash-digest", "hello", "")?
+    assert(h.text.contains("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"))
+    let b64 = run_tool_text("base64-encode", "Blood", "standard")?
+    let dec = run_tool_text("base64-decode", b64.text, "standard")?
+    assert(dec.text == "Blood")
+    let mac = run_tool_text("hmac-sha256", "msg", "key")?
+    assert(mac.text.contains("HMAC-SHA256"))
+}
+
+test "dev calculators color chmod cidr base cron" {
+    let col = run_tool_text("color-convert", "#ffffff", "#000000")?
+    assert(col.text.contains("21.00:1"))
+    let ch = run_tool_text("chmod-calc", "755", "")?
+    assert(ch.text.contains("-rwxr-xr-x"))
+    let ch2 = run_tool_text("chmod-calc", "rw-r--r--", "")?
+    assert(ch2.text.contains("0644"))
+    let cidr = run_tool_text("cidr-calc", "192.168.1.42/24", "")?
+    assert(cidr.text.contains("192.168.1.0/24"))
+    assert(cidr.text.contains("Usable Hosts:    254"))
+    let base = run_tool_text("base-convert", "0xff", "")?
+    assert(base.text.contains("Decimal: 255"))
+    let cr = run_tool_text("cron-explain", "*/15 9-17 * * 1-5", "")?
+    assert(cr.text.contains("every 15 minutes"))
+}
+
+test "tool registry json is valid json" {
+    let j = list_tools_json()
+    let tools = list_tools()
+    assert(tools.len() >= 115)
+    let formatted = run_tool_text("json-format", j, "2")?
+    assert(formatted.text.contains("\"png-scrub\""))
+    assert(formatted.text.contains("\"pdf-inspect\""))
+    assert(formatted.text.contains("\"qr-svg\""))
+    assert(formatted.text.contains("\"mermaid-to-svg\""))
+}
+
+test "svg rasterizer and image transforms" {
+    let svg_in = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" fill=\"#e11d48\"/></svg>"
+    let png = run_tool_text("svg-to-png", svg_in, "32x32")?
+    assert(png.is_binary)
+    assert(png.bytes.len() > 40)
+    let info = run_tool_bytes("img-inspect", png.bytes.view_of(), "")?
+    assert(info.text.contains("32 x 32"))
+    let resized = run_tool_bytes("img-resize", png.bytes.view_of(), "16x16")?
+    let info2 = run_tool_bytes("img-inspect", resized.bytes.view_of(), "")?
+    assert(info2.text.contains("16 x 16"))
+    let gray = run_tool_bytes("img-grayscale", png.bytes.view_of(), "")?
+    assert(gray.is_binary)
+    let pal = run_tool_bytes("img-palette", png.bytes.view_of(), "")?
+    assert(pal.text.contains("#"))
+}
+
+test "mermaid yaml toml xml cbor msgpack regex semver ansi" {
+    let msvg = run_tool_text("mermaid-to-svg", "flowchart LR\nA-->B", "dark")?
+    assert(msvg.text.contains("<svg"))
+    let mtxt = run_tool_text("mermaid-to-text", "flowchart LR\nA-->B", "")?
+    assert(mtxt.text.len() > 0)
+    let ym = run_tool_text("yaml-format", "app: HemoKit\ncaps: []", "")?
+    assert(ym.text.contains("HemoKit"))
+    let tm = run_tool_text("toml-to-json", "[pkg]\nname = \"hemokit\"", "")?
+    assert(tm.text.contains("\"hemokit\""))
+    let xf = run_tool_text("xml-format", "<root><item id=\"1\">hi</item></root>", "")?
+    assert(xf.text.contains("<item id=\"1\">"))
+    let cb = run_tool_text("cbor-decode", "a2636170706748656d6f4b6974646361707380", "")?
+    assert(cb.text.contains("\"HemoKit\""))
+    let mp = run_tool_text("msgpack-decode", "82a3617070a748656d6f4b6974a46361707390", "")?
+    assert(mp.text.contains("\"HemoKit\""))
+    let rx = run_tool_text("regex-extract", "a12 b345 c6", "\\d+")?
+    assert(rx.text == "12\n345\n6")
+    let sv = run_tool_text("semver-check", "1.4.2", "^1.2.0")?
+    assert(sv.text.contains("MATCHES"))
+    let an = run_tool_text("ansi-strip", "\u{1b}[31mred\u{1b}[0m", "")?
+    assert(an.text == "red")
+}
+
+test "archives compression qr business utilities design" {
+    let raw = std.bytes.of_str("compress me compress me compress me")
+    let gz = run_tool_bytes("gzip-compress", raw.view_of(), "")?
+    let ug = run_tool_bytes("gzip-decompress", gz.bytes.view_of(), "")?
+    assert(ug.text == "compress me compress me compress me")
+    let zs = run_tool_bytes("zstd-compress", raw.view_of(), "")?
+    let uz = run_tool_bytes("zstd-decompress", zs.bytes.view_of(), "")?
+    assert(uz.text == "compress me compress me compress me")
+    let qr = run_tool_text("qr-svg", "https://blood-lang.org", "")?
+    assert(qr.text.contains("<svg"))
+    assert(qr.text.contains("<path"))
+    let st = run_tool_text("math-stats", "10, 20, 30, 40", "")?
+    assert(st.text.contains("Mean:     25.00"))
+    let rm = run_tool_text("roman-convert", "2027", "")?
+    assert(rm.text == "MMXXVII")
+    let rm2 = run_tool_text("roman-convert", "MMXXVII", "")?
+    assert(rm2.text == "2027")
+    let mg = run_tool_text("margin-calc", "40, 100", "")?
+    assert(mg.text.contains("60.00%"))
+    let pal = run_tool_text("color-palette", "#e11d48", "")?
+    assert(pal.text.contains("--color-500:"))
+}
+
+test "multi-file zip create batch hash and audio wav-flac roundtrip" {
+    let files: Vec<BundleFile> = [
+        BundleFile { name: "hello.txt", data: std.bytes.of_str("hello blood") },
+        BundleFile { name: "two.txt", data: std.bytes.of_str("second file") },
+    ]
+    let bundle = pack_bundle(files.view_of())
+    let z = run_tool_bytes("zip-create", bundle.view_of(), "")?
+    assert(z.is_binary)
+    let zi = run_tool_bytes("zip-inspect", z.bytes.view_of(), "")?
+    assert(zi.text.contains("hello.txt"))
+    assert(zi.text.contains("two.txt"))
+    let bh = run_tool_bytes("batch-hash", bundle.view_of(), "")?
+    assert(bh.text.contains("hello.txt"))
+
+    let wav = run_tool_text("audio-tone-wav", "440, 0.1", "sine")?
+    assert(wav.is_binary)
+    assert(wav.mime == "audio/wav")
+    let wi = run_tool_bytes("wav-inspect", wav.bytes.view_of(), "")?
+    assert(wi.text.contains("44100 Hz"))
+    let rev = run_tool_bytes("wav-reverse", wav.bytes.view_of(), "")?
+    assert(rev.is_binary)
+    let fl = run_tool_bytes("wav-to-flac", wav.bytes.view_of(), "")?
+    assert(fl.is_binary)
+    let fi = run_tool_bytes("flac-inspect", fl.bytes.view_of(), "")?
+    assert(fi.text.contains("44100 Hz"))
+    let back = run_tool_bytes("flac-to-wav", fl.bytes.view_of(), "")?
+    assert(back.is_binary)
+}

@@ -1,0 +1,11 @@
+Package {
+    name: "hemokit_wasm"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "hemokit_core", source: .Path { path: "../core" }, caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: ["hemokit_list_tools", "hemokit_run"]
+    }
+}

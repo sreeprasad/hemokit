@@ -1,0 +1,403 @@
+namespace hemokit_core
+
+// =========================================================================
+// MULTI-FILE BUNDLE FORMAT ("HKMF" + count:u32le + [name_len:u32le, data_len:u32le, name, data]*)
+// =========================================================================
+
+pub struct BundleFile {
+    pub name: str
+    pub data: Vec<u8>
+}
+
+priv fn read_u32_le(b: [u8], at: u64) -> u32 {
+    let b0 = b[at].to_u32()
+    let b1 = b[at + 1].to_u32()
+    let b2 = b[at + 2].to_u32()
+    let b3 = b[at + 3].to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+pub fn pack_bundle(files: [BundleFile]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("HKMF")
+    out.push_u32_le(files.len.to_u32())
+    for i in 0..files.len {
+        let nb = std.bytes.of_str(files[i].name)
+        out.push_u32_le(nb.len().to_u32())
+        out.push_u32_le(files[i].data.len().to_u32())
+        out.push_bytes(nb.view_of())
+        out.push_bytes(files[i].data.view_of())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn parse_bundle(input: [u8]) -> Vec<BundleFile> fails { ToolError } {
+    if input.len < 8 || input[0] != 72 || input[1] != 75 || input[2] != 77 || input[3] != 70 {
+        fail ToolError { message: "This multi-file tool expects 1 or more files (drop files in the web UI or pass multiple file paths in CLI)" }
+    }
+    let count = read_u32_le(input, 4).to_u64()
+    if count == 0 {
+        fail ToolError { message: "File bundle is empty — add at least one file" }
+    }
+    let files: Vec<BundleFile> = []
+    let pos: u64 = 8
+    for _i in 0..count {
+        if pos + 8 > input.len {
+            fail ToolError { message: "Malformed file bundle header" }
+        }
+        let nlen = read_u32_le(input, pos).to_u64()
+        let dlen = read_u32_le(input, pos + 4).to_u64()
+        pos += 8
+        if pos + nlen + dlen > input.len {
+            fail ToolError { message: "Malformed file bundle payload" }
+        }
+        let name = std.text.from_utf8_slice(input[pos..pos + nlen]) catch {
+            std.Malformed { .. } => "file.bin"
+        }
+        pos += nlen
+        let data = input[pos..pos + dlen].to_vec()
+        pos += dlen
+        files.push(BundleFile { name: move name, data: move data })
+    }
+    files
+}
+
+// =========================================================================
+// MULTI-FILE TOOLS: PDF Merge, ZIP Create, Batch Scrub -> ZIP, Batch SHA-256
+// =========================================================================
+
+pub fn pdf_merge_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let files = parse_bundle(input)?
+    if files.len() < 2 {
+        fail ToolError { message: "Drop at least 2 PDF files to merge (got ${files.len()})" }
+    }
+    let total_in: u64 = 0
+    for i in 0..files.len() { total_in += files[i].data.len() }
+    let w = pdf.Writer.new(total_in)
+    let total_pages: u64 = 0
+    for i in 0..files.len() {
+        let fdata = files[i].data.view_of()
+        let doc = pdf.parse_doc(fdata) catch {
+            e => fail ToolError { message: "PDF '${files[i].name}' parse error: ${pdf.format_pdf_error(e)}" }
+        }
+        let pages = pdf.collect_pages(fdata, mut doc) catch {
+            e => fail ToolError { message: "PDF '${files[i].name}' pages error: ${pdf.format_pdf_error(e)}" }
+        }
+        let sel: Vec<u64> = []
+        for p in 0..pages.len() { sel.push(p) }
+        pdf.append_doc_pages(mut w, fdata, mut doc, pages.view_of(), sel.view_of()) catch {
+            e => fail ToolError { message: "PDF '${files[i].name}' merge error: ${pdf.format_pdf_error(e)}" }
+        }
+        total_pages += pages.len()
+    }
+    pdf.finish_pdf(mut w) catch {
+        e => fail ToolError { message: "PDF finalize error: ${pdf.format_pdf_error(e)}" }
+    }
+    let merged = std.bytes.Bytes.into_vec(move w.out)
+    let n = merged.len()
+    binary_out(move merged, "application/pdf", "pdf", "Merged ${files.len()} PDFs ($total_pages total pages -> $n bytes, caps: [])")
+}
+
+priv fn sanitize_zip_entry_name(name: str) -> str {
+    let cleaned = name.replace("\\", "/").trim().clone()
+    while cleaned.starts_with("/") {
+        cleaned = cleaned[1..cleaned.len()].clone()
+    }
+    let safe = cleaned.replace("..", "_")
+    if safe.is_empty() { "file.bin" } else { safe }
+}
+
+pub fn zip_create_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let files = parse_bundle(input)?
+    let arch = zip.Archive.new()
+    let total_raw: u64 = 0
+    for i in 0..files.len() {
+        let name = sanitize_zip_entry_name(files[i].name)
+        total_raw += files[i].data.len()
+        arch.put(name, files[i].data.view_of(), zip.Method.Deflated) catch {
+            e => fail ToolError { message: "Failed adding '${files[i].name}' to ZIP: ${std.text.show(e)}" }
+        }
+    }
+    let out = arch.to_bytes()
+    let n = out.len()
+    binary_out(move out, "application/zip", "zip", "Created ZIP archive: ${files.len()} file(s), $total_raw -> $n bytes (caps: [])")
+}
+
+pub fn batch_scrub_zip_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let files = parse_bundle(input)?
+    let arch = zip.Archive.new()
+    let scrubbed_count: u64 = 0
+    let total_before: u64 = 0
+    let total_after: u64 = 0
+    for i in 0..files.len() {
+        let name = sanitize_zip_entry_name(files[i].name)
+        let raw = files[i].data.view_of()
+        total_before += raw.len
+        let clean: Vec<u8> = if raw.len >= 8 && raw[0] == 137 && raw[1] == 80 && raw[2] == 78 && raw[3] == 71 {
+            let r = png_scrub(raw)?
+            scrubbed_count += 1
+            r.bytes
+        } else if raw.len >= 4 && raw[0] == 255 && raw[1] == 216 {
+            let r = jpeg_scrub(raw)?
+            scrubbed_count += 1
+            r.bytes
+        } else {
+            raw.to_vec()
+        }
+        total_after += clean.len()
+        arch.put(name, clean.view_of(), zip.Method.Deflated) catch {
+            e => fail ToolError { message: "ZIP pack error on '$name': ${std.text.show(e)}" }
+        }
+    }
+    let out = arch.to_bytes()
+    let saved = if total_before > total_after { total_before - total_after } else { 0 }
+    let n = out.len()
+    binary_out(move out, "application/zip", "zip", "Batch scrubbed $scrubbed_count/${files.len()} images (removed $saved B metadata -> $n B ZIP, caps: [])")
+}
+
+pub fn batch_hash_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let files = parse_bundle(input)?
+    let out = std.bytes.Bytes.new()
+    let total_bytes: u64 = 0
+    for i in 0..files.len() {
+        let d = files[i].data.view_of()
+        total_bytes += d.len
+        let sha = std.enc.hex_str(std.crypto.sha256(d))
+        out.push_str("$sha  ${files[i].name}  (${d.len} B)\n")
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Hashed ${files.len()} file(s) ($total_bytes total bytes) with SHA-256")
+}
+
+// =========================================================================
+// AUDIO / MEDIA TOOLS (via official pure Blood `audio` and `flac` packages)
+// =========================================================================
+
+pub fn audio_tone_wav_tool(input: str, arg: str) -> ToolOutput fails { ToolError } {
+    let parts = input.replace("\n", ",").split(",")
+    let freq: f64 = if parts.len() > 0 && !parts[0].trim().is_empty() {
+        parse_f64_or(parts[0].trim(), 440.0)
+    } else { 440.0 }
+    let dur: f64 = if parts.len() > 1 && !parts[1].trim().is_empty() {
+        parse_f64_or(parts[1].trim(), 1.5)
+    } else { 1.5 }
+    let wave = if !arg.trim().is_empty() {
+        std.text.ascii_lower_str(arg.trim())
+    } else if parts.len() > 2 && !parts[2].trim().is_empty() {
+        std.text.ascii_lower_str(parts[2].trim())
+    } else { "sine" }
+
+    let clamped_freq = if freq < 20.0 { 20.0 } else if freq > 16000.0 { 16000.0 } else { freq }
+    let clamped_dur = if dur < 0.05 { 0.05 } else if dur > 10.0 { 10.0 } else { dur }
+    let sr: u32 = 44100
+    let total_frames = (clamped_dur * 44100.0).to_u64()
+    let samples: Vec<f32> = Vec.with_capacity(total_frames)
+    let phase: f32 = 0.0
+    let inc: f32 = (clamped_freq / 44100.0).to_f32()
+    let rng: u64 = 0x5EED_CAFE_1234
+    let fade_frames: u64 = 441 // 10ms click-free fade in/out
+
+    for i in 0..total_frames {
+        let env: f32 = if i < fade_frames {
+            (i.to_f64() / fade_frames.to_f64()).to_f32()
+        } else if i + fade_frames > total_frames {
+            ((total_frames - i).to_f64() / fade_frames.to_f64()).to_f32()
+        } else {
+            1.0
+        }
+        let raw_s: f32 = match wave {
+            "square" => if phase < 0.5 { 0.65 } else { -0.65 }
+            "saw" | "sawtooth" => (phase * 2.0 - 1.0) * 0.7
+            "triangle" | "tri" => {
+                let tri = if phase < 0.5 { phase * 4.0 - 1.0 } else { 3.0 - phase * 4.0 }
+                tri * 0.8
+            }
+            "noise" | "white" => audio.rng_bipolar(mut rng) * 0.45
+            _ => audio.fast_sin01(phase) * 0.8
+        }
+        samples.push(raw_s * env)
+        phase = audio.wrap01(phase + inc)
+    }
+
+    let wav = audio.encode_wav_mono_i16(samples.view_of(), sr) catch {
+        e => fail ToolError { message: "WAV encode error: ${std.text.show(e)}" }
+    }
+    let n = wav.len()
+    binary_out(move wav, "audio/wav", "wav", "Synthesized $wave tone (${fmt_f2(clamped_freq)} Hz, ${fmt_f2(clamped_dur)}s, 44.1kHz WAV, $n B)")
+}
+
+pub fn audio_sfx_wav_tool(input: str) -> ToolOutput fails { ToolError } {
+    let kind = std.text.ascii_lower_str(input.trim())
+    let sr: u32 = 44100
+    let frames: u64 = if kind == "chord" || kind == "sweep" { 66150 } else { 22050 }
+    let samples: Vec<f32> = Vec.with_capacity(frames)
+    let p1: f32 = 0.0
+    let p2: f32 = 0.0
+    let p3: f32 = 0.0
+
+    for i in 0..frames {
+        let t = (i.to_f64() / frames.to_f64()).to_f32()
+        let decay = 1.0 - t
+        let s: f32 = if kind == "coin" {
+            let f: f32 = if t < 0.22 { 987.77 } else { 1318.51 }
+            p1 = audio.wrap01(p1 + f / 44100.0)
+            audio.fast_sin01(p1) * decay * 0.8
+        } else if kind == "laser" {
+            let f: f32 = 1600.0 * (1.0 - t * 0.88)
+            p1 = audio.wrap01(p1 + f / 44100.0)
+            (p1 * 2.0 - 1.0) * decay * 0.65
+        } else if kind == "alert" {
+            let pulse: f32 = if ((i / 2205) % 2) == 0 { 1.0 } else { 0.0 }
+            p1 = audio.wrap01(p1 + 880.0 / 44100.0)
+            audio.fast_sin01(p1) * pulse * 0.75
+        } else if kind == "sweep" {
+            let f: f32 = 120.0 + t * 1880.0
+            p1 = audio.wrap01(p1 + f / 44100.0)
+            audio.fast_sin01(p1) * 0.75
+        } else if kind == "chord" {
+            // C major triad: C4 (261.63), E4 (329.63), G4 (392.00)
+            p1 = audio.wrap01(p1 + 261.63 / 44100.0)
+            p2 = audio.wrap01(p2 + 329.63 / 44100.0)
+            p3 = audio.wrap01(p3 + 392.00 / 44100.0)
+            (audio.fast_sin01(p1) + audio.fast_sin01(p2) + audio.fast_sin01(p3)) * 0.28 * decay
+        } else {
+            // Default: pleasant dual-harmonic chime (523.25 Hz + 1046.5 Hz)
+            p1 = audio.wrap01(p1 + 523.25 / 44100.0)
+            p2 = audio.wrap01(p2 + 1046.5 / 44100.0)
+            (audio.fast_sin01(p1) * 0.65 + audio.fast_sin01(p2) * 0.35) * decay * decay * 0.85
+        }
+        samples.push(s)
+    }
+
+    let wav = audio.encode_wav_mono_i16(samples.view_of(), sr) catch {
+        e => fail ToolError { message: "WAV encode error: ${std.text.show(e)}" }
+    }
+    let n = wav.len()
+    let lbl = if kind.is_empty() { "chime" } else { kind }
+    binary_out(move wav, "audio/wav", "wav", "Synthesized '$lbl' SFX WAV ($n B, caps: [])")
+}
+
+pub fn wav_inspect_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let buf = audio.decode_wav(input) catch {
+        e => fail ToolError { message: "Invalid WAV file: ${std.text.show(e)}" }
+    }
+    let frames = buf.frames()
+    let dur = frames.to_f64() / buf.sample_rate.to_f64()
+    let peak = 0.0
+    let sum_sq = 0.0
+    let clipped: u64 = 0
+    for i in 0..buf.samples.len() {
+        let v = buf.samples[i].to_f64()
+        let av = if v < 0.0 { -v } else { v }
+        if av > peak { peak = av }
+        if av >= 0.999 { clipped += 1 }
+        sum_sq += v * v
+    }
+    let rms = if buf.samples.len() > 0 { (sum_sq / buf.samples.len().to_f64()).sqrt() } else { 0.0 }
+    let peak_db = audio.lin_to_db(if peak > 0.000001 { peak } else { 0.000001 })
+    let rms_db = audio.lin_to_db(if rms > 0.000001 { rms } else { 0.000001 })
+    let out = "WAV Audio Inspection (${input.len} bytes)\n========================================\nSample Rate:  ${buf.sample_rate} Hz\nFrames:       $frames\nDuration:     ${fmt_f2(dur)} sec\nPeak Level:   ${fmt_f2(peak_db.to_f64())} dBFS\nRMS Level:    ${fmt_f2(rms_db.to_f64())} dBFS\nClipped Smps: $clipped"
+    text_out(move out, "WAV ${buf.sample_rate} Hz · ${fmt_f2(dur)}s · peak ${fmt_f2(peak_db.to_f64())} dBFS")
+}
+
+pub fn wav_normalize_tool(input: [u8], arg: str) -> ToolOutput fails { ToolError } {
+    let buf = audio.decode_wav(input) catch {
+        e => fail ToolError { message: "Invalid WAV file: ${std.text.show(e)}" }
+    }
+    let target_db = parse_f64_or(arg.trim(), -1.0)
+    let clamped_db = if target_db > 0.0 { 0.0 } else if target_db < -36.0 { -36.0 } else { target_db }
+    let target_lin = audio.db_to_lin(clamped_db.to_f32())
+    let peak: f32 = 0.0
+    for i in 0..buf.samples.len() {
+        let v = buf.samples[i]
+        let av = if v < 0.0 { -v } else { v }
+        if av > peak { peak = av }
+    }
+    if peak > 0.00001 {
+        let gain = target_lin / peak
+        for i in 0..buf.samples.len() {
+            buf.samples[i] = audio.clamp_f32(buf.samples[i] * gain, -1.0, 1.0)
+        }
+    }
+    let wav = audio.encode_wav_i16(buf) catch {
+        e => fail ToolError { message: "WAV encode error: ${std.text.show(e)}" }
+    }
+    let n = wav.len()
+    binary_out(move wav, "audio/wav", "wav", "Normalized WAV to ${fmt_f2(clamped_db)} dBFS ($n bytes)")
+}
+
+pub fn wav_reverse_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let buf = audio.decode_wav(input) catch {
+        e => fail ToolError { message: "Invalid WAV file: ${std.text.show(e)}" }
+    }
+    let frames = buf.frames()
+    let rev: Vec<f32> = Vec.with_capacity(buf.samples.len())
+    let f = frames
+    while f > 0 {
+        f -= 1
+        rev.push(buf.samples[f * 2])
+        rev.push(buf.samples[f * 2 + 1])
+    }
+    let out_buf = audio.Buffer { sample_rate: buf.sample_rate, samples: move rev }
+    let wav = audio.encode_wav_i16(out_buf) catch {
+        e => fail ToolError { message: "WAV encode error: ${std.text.show(e)}" }
+    }
+    let n = wav.len()
+    binary_out(move wav, "audio/wav", "wav", "Reversed WAV ($frames frames -> $n bytes)")
+}
+
+pub fn wav_to_flac_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let buf = audio.decode_wav(input) catch {
+        e => fail ToolError { message: "Invalid WAV file: ${std.text.show(e)}" }
+    }
+    // Convert stereo f32 interleaved samples to signed 16-bit LE PCM
+    let pcm = std.bytes.Bytes.with_capacity(buf.samples.len() * 2)
+    for i in 0..buf.samples.len() {
+        let clamped = audio.clamp_f32(buf.samples[i], -1.0, 1.0)
+        let s16 = (clamped.to_f64() * 32767.0).to_i64()
+        let u16v = (s16 & 65535).to_u16()
+        pcm.push_u16_le(u16v)
+    }
+    let fmt = flac.Format { sample_rate: buf.sample_rate, channels: 2, bits_per_sample: 16 }
+    let flac_bytes = flac.encode(fmt, pcm.view_of()) catch {
+        e => fail ToolError { message: "FLAC encode error: ${std.text.show(e)}" }
+    }
+    let n = flac_bytes.len()
+    binary_out(move flac_bytes, "audio/flac", "flac", "Converted WAV (${input.len} B) -> lossless FLAC ($n B, ${buf.sample_rate} Hz)")
+}
+
+pub fn flac_inspect_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let info = flac.probe(input) catch {
+        e => fail ToolError { message: "Invalid FLAC stream: ${std.text.show(e)}" }
+    }
+    let f = info.format
+    let dur = if f.sample_rate > 0 { info.samples_per_channel.to_f64() / f.sample_rate.to_f64() } else { 0.0 }
+    let out = "FLAC Lossless Audio Inspection (${input.len} bytes)\n=================================================\nSample Rate:      ${f.sample_rate} Hz\nChannels:         ${f.channels}\nBits Per Sample:  ${f.bits_per_sample}-bit\nSamples/Channel:  ${info.samples_per_channel}\nDuration:         ${fmt_f2(dur)} sec"
+    text_out(move out, "FLAC ${f.sample_rate} Hz · ${f.channels}ch · ${f.bits_per_sample}-bit · ${fmt_f2(dur)}s")
+}
+
+pub fn flac_to_wav_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let decoded = flac.decode(input, 33554432) catch {
+        e => fail ToolError { message: "FLAC decode error: ${std.text.show(e)}" }
+    }
+    let f = decoded.format
+    if f.bits_per_sample != 16 {
+        fail ToolError { message: "FLAC-to-WAV currently supports 16-bit FLAC (got ${f.bits_per_sample}-bit)" }
+    }
+    let sample_count = decoded.pcm_le.len() / 2
+    let pcm16: Vec<i16> = Vec.with_capacity(sample_count)
+    let i: u64 = 0
+    while i + 1 < decoded.pcm_le.len() {
+        let lo = decoded.pcm_le[i].to_u16()
+        let hi = decoded.pcm_le[i + 1].to_u16()
+        let u = lo | (hi << 8)
+        let s: i16 = if u >= 32768 { (u.to_i64() - 65536).to_i16() } else { u.to_i16() }
+        pcm16.push(s)
+        i += 2
+    }
+    let wav = audio.encode_wav_pcm16(pcm16.view_of(), f.sample_rate, f.channels.to_u16()) catch {
+        e => fail ToolError { message: "WAV encode error: ${std.text.show(e)}" }
+    }
+    let n = wav.len()
+    binary_out(move wav, "audio/wav", "wav", "Decoded FLAC (${input.len} B) -> WAV ($n B, ${f.sample_rate} Hz, ${f.channels}ch)")
+}

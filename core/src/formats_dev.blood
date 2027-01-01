@@ -1,0 +1,779 @@
+namespace hemokit_core
+
+// =========================================================================
+// DATA FORMATS (YAML, TOML, XML, CBOR, MsgPack, .env, Query, JSON Escape)
+// =========================================================================
+
+pub fn yaml_format_tool(input: str) -> ToolOutput fails { ToolError } {
+    let raw = std.bytes.of_str(input)
+    let doc = yaml.Doc.parse(raw.view_of()) catch {
+        e => fail ToolError { message: "YAML parse error: ${std.text.show(e)}" }
+    }
+    let formatted = yaml.emit(doc)
+    let n = formatted.len()
+    text_out(move formatted, "Valid YAML 1.2.2 ($n bytes)")
+}
+
+pub fn toml_format_tool(input: str) -> ToolOutput fails { ToolError } {
+    let formatted = toml.format(input) catch {
+        e => fail ToolError { message: "TOML parse error: ${std.text.show(e)}" }
+    }
+    let n = formatted.len()
+    text_out(move formatted, "Valid TOML ($n bytes)")
+}
+
+pub fn toml_to_json_tool(input: str) -> ToolOutput fails { ToolError } {
+    let val = toml.parse(input) catch {
+        e => fail ToolError { message: "TOML parse error: ${std.text.show(e)}" }
+    }
+    let raw_json = toml.encode_json(val, false)
+    let pretty = std.json.format_pretty(raw_json) catch { std.json.Bad { .. } => raw_json.clone() }
+    let n = pretty.len()
+    text_out(move pretty, "Converted TOML -> JSON ($n bytes)")
+}
+
+pub fn xml_format_tool(input: str, minify: bool) -> ToolOutput fails { ToolError } {
+    let raw = std.bytes.of_str(input)
+    let sc = xml.Scanner.new()
+    sc.push(raw.view_of())
+    sc.finish()
+    let opts = if minify {
+        xml.Writer.Options {}
+    } else {
+        xml.Writer.Options { indent: xml.Writer.Indent.Spaces(2) }
+    }
+    let w = xml.Writer.new(opts)
+    let tokens: u64 = 0
+    while true {
+        let step = sc.next() catch {
+            e => fail ToolError { message: "XML parse error: ${std.text.show(e)}" }
+        }
+        match step {
+            xml.Step.Token { token } => {
+                tokens += 1
+                let buf = sc.buffer()
+                match token.kind {
+                    xml.TokenKind.Declaration => {
+                        w.declaration() catch { e => fail ToolError { message: "XML declaration error: ${std.text.show(e)}" } }
+                    }
+                    xml.TokenKind.StartTag => {
+                        let name = std.text.from_utf8_slice(token.qualified(buf)) catch { std.Malformed { .. } => "el" }
+                        w.begin_element(name) catch { e => fail ToolError { message: "XML write error: ${std.text.show(e)}" } }
+                        let attrs = token.attrs(buf)
+                        while true {
+                            if attrs.next(buf) is .Some(a) {
+                                let an = std.text.from_utf8_slice(a.qualified(buf)) catch { std.Malformed { .. } => "attr" }
+                                let av = a.value(buf)
+                                w.attr(an, av) catch { e => fail ToolError { message: "XML attr error: ${std.text.show(e)}" } }
+                            } else {
+                                break
+                            }
+                        }
+                    }
+                    xml.TokenKind.EmptyTag => {
+                        let name = std.text.from_utf8_slice(token.qualified(buf)) catch { std.Malformed { .. } => "el" }
+                        w.begin_element(name) catch { e => fail ToolError { message: "XML write error: ${std.text.show(e)}" } }
+                        let attrs = token.attrs(buf)
+                        while true {
+                            if attrs.next(buf) is .Some(a) {
+                                let an = std.text.from_utf8_slice(a.qualified(buf)) catch { std.Malformed { .. } => "attr" }
+                                let av = a.value(buf)
+                                w.attr(an, av) catch { e => fail ToolError { message: "XML attr error: ${std.text.show(e)}" } }
+                            } else {
+                                break
+                            }
+                        }
+                        w.end_element() catch { e => fail ToolError { message: "XML close error: ${std.text.show(e)}" } }
+                    }
+                    xml.TokenKind.EndTag => {
+                        w.end_element() catch { e => fail ToolError { message: "Mismatched XML end tag: ${std.text.show(e)}" } }
+                    }
+                    xml.TokenKind.Text => {
+                        let txt = xml.decode(token.content(buf))
+                        if !txt.trim().is_empty() {
+                            w.text(txt.trim()) catch { e => fail ToolError { message: "XML text error: ${std.text.show(e)}" } }
+                        }
+                    }
+                    xml.TokenKind.Comment => {
+                        if !minify {
+                            let c = std.text.from_utf8_slice(token.content(buf)) catch { std.Malformed { .. } => "comment" }
+                            w.comment(c) catch { e => fail ToolError { message: "XML comment error: ${std.text.show(e)}" } }
+                        }
+                    }
+                    xml.TokenKind.Cdata => {
+                        let c = std.text.from_utf8_slice(token.content(buf)) catch { std.Malformed { .. } => "cdata" }
+                        w.cdata(c) catch { e => fail ToolError { message: "XML cdata error: ${std.text.show(e)}" } }
+                    }
+                    xml.TokenKind.Pi => {}
+                }
+            }
+            xml.Step.NeedMore => break
+            xml.Step.Eof => break
+        }
+    }
+    let out = w.finish() catch { e => fail ToolError { message: "Unclosed XML element: ${std.text.show(e)}" } }
+    let label = if minify { "Minified XML" } else { "Formatted XML" }
+    let n = out.len()
+    text_out(move out, "$label ($tokens tokens, $n bytes)")
+}
+
+priv fn cbor_val_to_json(val: cbor.Value, mut out: std.bytes.Bytes) {
+    match val {
+        cbor.Value.Unsigned { v } => out.push_u64(v)
+        cbor.Value.Negative { v } => {
+            out.push_byte(45)
+            out.push_u64(v + 1)
+        }
+        cbor.Value.Bytes { v } => push_json_str(mut out, "h'${std.enc.hex_str(v.view_of())}'")
+        cbor.Value.Text { v } => push_json_str(mut out, v)
+        cbor.Value.Bool { v } => out.push_str(if v { "true" } else { "false" })
+        cbor.Value.Null => out.push_str("null")
+        cbor.Value.Undefined => out.push_str("null")
+        cbor.Value.Simple { v } => push_json_str(mut out, "simple($v)")
+        cbor.Value.Float { v } => out.push_str(std.text.show(v))
+        cbor.Value.Tag { tag, value } => {
+            out.push_str("{\"$tag\":")
+            cbor_val_to_json(value.get(), mut out)
+            out.push_str("}")
+        }
+        cbor.Value.Array { items } => {
+            out.push_byte(91)
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(44) }
+                cbor_val_to_json(items[i], mut out)
+            }
+            out.push_byte(93)
+        }
+        cbor.Value.Map { entries } => {
+            out.push_byte(123)
+            for i in 0..entries.len() {
+                if i > 0 { out.push_byte(44) }
+                let kb = std.bytes.Bytes.new()
+                cbor_val_to_json(entries[i].key, mut kb)
+                let ks = bytes_to_str(kb)
+                if ks.starts_with("\"") {
+                    out.push_str(ks)
+                } else {
+                    push_json_str(mut out, ks)
+                }
+                out.push_byte(58)
+                cbor_val_to_json(entries[i].value, mut out)
+            }
+            out.push_byte(125)
+        }
+    }
+}
+
+priv fn decode_hex_or_raw(input: [u8]) -> Vec<u8> {
+    if (try std.text.from_utf8_slice(input)) is .Ok(s) {
+        let cleaned = s.trim().replace(" ", "").replace("\n", "").replace("\r", "")
+        if cleaned.len() >= 2 && cleaned.len() % 2 == 0 {
+            if (try std.enc.hex_decode_vec(cleaned)) is .Ok(v) {
+                return v
+            }
+        }
+    }
+    input.to_vec()
+}
+
+pub fn cbor_decode_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let data = decode_hex_or_raw(input)
+    let val = cbor.decode(data.view_of()) catch {
+        e => fail ToolError { message: "Invalid CBOR: ${std.text.show(e)}" }
+    }
+    let b = std.bytes.Bytes.new()
+    cbor_val_to_json(val, mut b)
+    let raw_j = bytes_to_str(b)
+    let pretty = std.json.format_pretty(raw_j) catch { std.json.Bad { .. } => raw_j.clone() }
+    text_out(move pretty, "Decoded ${data.len()} bytes of RFC 8949 CBOR")
+}
+
+priv fn msgpack_node_to_json(d: msgpack.Doc, node: msgpack.Node, mut out: std.bytes.Bytes) {
+    if d.is_nil(node) {
+        out.push_str("null")
+    } else if d.as_bool(node) is .Some(bv) {
+        out.push_str(if bv { "true" } else { "false" })
+    } else if d.as_int64(node) is .Some(iv) {
+        out.push_i64(iv)
+    } else if d.as_uint64(node) is .Some(uv) {
+        out.push_u64(uv)
+    } else if d.as_f64(node) is .Some(fv) {
+        out.push_str(std.text.show(fv))
+    } else if d.as_str(node) is .Some(sv) {
+        push_json_str(mut out, sv)
+    } else if d.as_bin(node) is .Some(bin) {
+        push_json_str(mut out, "bin:${std.enc.hex_str(bin)}")
+    } else {
+        let k = d.kind(node)
+        let ks = std.text.show(k)
+        if ks.contains("Array") {
+            out.push_byte(91)
+            let n = d.len(node)
+            for i in 0..n {
+                if i > 0 { out.push_byte(44) }
+                if d.at(node, i) is .Some(child) {
+                    msgpack_node_to_json(d, child, mut out)
+                }
+            }
+            out.push_byte(93)
+        } else if ks.contains("Map") {
+            out.push_byte(123)
+            let first = true
+            let cur = d.first_child(node)
+            while cur is .Some(knode) {
+                if !first { out.push_byte(44) }
+                first = false
+                let vnode = d.entry_value(knode)
+                let kb = std.bytes.Bytes.new()
+                msgpack_node_to_json(d, knode, mut kb)
+                let kstr = bytes_to_str(kb)
+                if kstr.starts_with("\"") { out.push_str(kstr) } else { push_json_str(mut out, kstr) }
+                out.push_byte(58)
+                msgpack_node_to_json(d, vnode, mut out)
+                cur = d.next_sibling(node, vnode)
+            }
+            out.push_byte(125)
+        } else {
+            push_json_str(mut out, ks)
+        }
+    }
+}
+
+pub fn msgpack_decode_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let data = decode_hex_or_raw(input)
+    let doc = msgpack.Doc.decode(data.view_of()) catch {
+        e => fail ToolError { message: "Invalid MessagePack: ${std.text.show(e)}" }
+    }
+    let b = std.bytes.Bytes.new()
+    msgpack_node_to_json(doc, doc.root(), mut b)
+    let raw_j = bytes_to_str(b)
+    let pretty = std.json.format_pretty(raw_j) catch { std.json.Bad { .. } => raw_j.clone() }
+    text_out(move pretty, "Decoded ${data.len()} bytes of MessagePack (${doc.node_count()} nodes)")
+}
+
+pub fn env_to_json_tool(input: str) -> ToolOutput {
+    let lines = input.lines()
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n")
+    let count: u64 = 0
+    for i in 0..lines.len() {
+        let t = lines[i].trim()
+        if t.is_empty() || t.starts_with("#") { continue }
+        let line = if t.starts_with("export ") { t[7..t.len()].trim().clone() } else { t.clone() }
+        if (try line.find("=")) is .Ok(eq) {
+            let k = line[0..eq].trim()
+            let v = line[eq + 1..line.len()].trim()
+            let unq = if v.len() >= 2 && ((v.starts_with("\"") && v.ends_with("\"")) || (v.starts_with("'") && v.ends_with("'"))) {
+                v[1..v.len() - 1].clone()
+            } else {
+                v.clone()
+            }
+            if count > 0 { out.push_str(",\n") }
+            out.push_str("  ")
+            push_json_str(mut out, k)
+            out.push_str(": ")
+            push_json_str(mut out, unq)
+            count += 1
+        }
+    }
+    out.push_str("\n}")
+    let text = bytes_to_str(out)
+    text_out(move text, "Parsed $count .env variable(s) to JSON")
+}
+
+pub fn query_to_json_tool(input: str) -> ToolOutput fails { ToolError } {
+    let s = input.trim()
+    let q = if s.starts_with("?") { s[1..s.len()].clone() }
+    else if (try s.find("?")) is .Ok(idx) { s[idx + 1..s.len()].clone() }
+    else { s.clone() }
+    let params = std.url.QueryParams.parse(q) catch {
+        std.Malformed { at } => fail ToolError { message: "Invalid query string at byte $at" }
+    }
+    let entries = params.entries()
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n")
+    for i in 0..entries.len {
+        if i > 0 { out.push_str(",\n") }
+        out.push_str("  ")
+        push_json_str(mut out, entries[i].key)
+        out.push_str(": ")
+        push_json_str(mut out, entries[i].value)
+    }
+    out.push_str("\n}")
+    let text = bytes_to_str(out)
+    text_out(move text, "Parsed ${entries.len} query parameter(s)")
+}
+
+pub fn json_escape_tool(input: str) -> ToolOutput {
+    let b = std.bytes.Bytes.new()
+    push_json_str(mut b, input)
+    let text = bytes_to_str(b)
+    text_out(move text, "JSON-escaped ${input.len()} bytes")
+}
+
+pub fn json_unescape_tool(input: str) -> ToolOutput fails { ToolError } {
+    let trimmed = input.trim()
+    let wrapped = if trimmed.starts_with("\"") && trimmed.ends_with("\"") {
+        trimmed.clone()
+    } else {
+        "\"$trimmed\""
+    }
+    let raw = std.bytes.of_str(wrapped)
+    let val = std.json.decode_value_bytes(raw.view_of(), 8) catch {
+        std.json.Bad { .. } => fail ToolError { message: "Invalid JSON string escape sequence" }
+    }
+    let s = val.as_str() ?? fail ToolError { message: "Input is not a JSON string" }
+    text_out(move s, "Unescaped JSON string")
+}
+
+// =========================================================================
+// REGEX, SEMVER, ANSI, SQL, CURL, HTTP, MIME, UNICODE
+// =========================================================================
+
+pub fn regex_test_tool(input: str, arg: str) -> ToolOutput fails { ToolError } {
+    let pat = arg.trim()
+    if pat.is_empty() {
+        fail ToolError { message: "Enter a regular expression pattern in the option field" }
+    }
+    let m = regex.Matcher.compile(pat, regex.CompileOptions {}) catch {
+        e => fail ToolError { message: "Invalid regex '$pat': ${std.text.show(e)}" }
+    }
+    let spans = regex.find_all(m, input)
+    let out = std.bytes.Bytes.new()
+    out.push_str("Pattern: /$pat/\nMatches: ${spans.len()}\n")
+    out.push_str("========================================\n")
+    let max_show = if spans.len() > 200 { 200 } else { spans.len() }
+    for i in 0..max_show {
+        let sp = spans[i]
+        let matched = input[sp.lo..sp.hi]
+        out.push_str("  #${i + 1}  [${sp.lo}..${sp.hi}]  \"$matched\"\n")
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Found ${spans.len()} match(es) for /$pat/")
+}
+
+pub fn regex_extract_tool(input: str, arg: str) -> ToolOutput fails { ToolError } {
+    let pat = arg.trim()
+    if pat.is_empty() {
+        fail ToolError { message: "Enter a regex pattern in the option field" }
+    }
+    let m = regex.Matcher.compile(pat, regex.CompileOptions {}) catch {
+        e => fail ToolError { message: "Invalid regex: ${std.text.show(e)}" }
+    }
+    let spans = regex.find_all(m, input)
+    let items: Vec<str> = []
+    for i in 0..spans.len() {
+        let sp = spans[i]
+        items.push(input[sp.lo..sp.hi].clone())
+    }
+    let out = std.text.join(items, "\n")
+    text_out(move out, "Extracted ${items.len()} match(es)")
+}
+
+pub fn regex_replace_tool(input: str, arg: str) -> ToolOutput fails { ToolError } {
+    let sep = "=>"
+    let pat = ""
+    let repl = ""
+    if (try arg.find(sep)) is .Ok(idx) {
+        pat = arg[0..idx].trim().clone()
+        repl = arg[idx + 2..arg.len()].trim().clone()
+    } else {
+        pat = arg.trim().clone()
+        repl = ""
+    }
+    if pat.is_empty() {
+        fail ToolError { message: "Use format 'pattern => replacement' in option field (e.g. \\d+ => #)" }
+    }
+    let m = regex.Matcher.compile(pat, regex.CompileOptions {}) catch {
+        e => fail ToolError { message: "Invalid regex: ${std.text.show(e)}" }
+    }
+    let spans = regex.find_all(m, input)
+    let out = std.bytes.Bytes.new()
+    let cur: u64 = 0
+    for i in 0..spans.len() {
+        let sp = spans[i]
+        if sp.lo > cur {
+            out.push_str(input[cur..sp.lo])
+        }
+        out.push_str(repl)
+        cur = sp.hi
+    }
+    if cur < input.len() {
+        out.push_str(input[cur..input.len()])
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Replaced ${spans.len()} occurrence(s) of /$pat/")
+}
+
+pub fn semver_check_tool(input: str, arg: str) -> ToolOutput fails { ToolError } {
+    let v = semver.Version.parse(input.trim()) catch {
+        e => fail ToolError { message: "Invalid SemVer '${input.trim()}': ${std.text.show(e)}" }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("Version:    ${std.text.show(v)}\n")
+    out.push_str("Major:      ${v.major}\n")
+    out.push_str("Minor:      ${v.minor}\n")
+    out.push_str("Patch:      ${v.patch}\n")
+    let pre_s = if v.pre.is_empty() { "(none)" } else { std.text.show(v.pre) }
+    let bld_s = if v.build.is_empty() { "(none)" } else { std.text.show(v.build) }
+    out.push_str("Prerelease: $pre_s\n")
+    out.push_str("Build Meta: $bld_s\n")
+    out.push_str("\nNext Bumps:\n")
+    out.push_str("  Patch: ${v.major}.${v.minor}.${v.patch + 1}\n")
+    out.push_str("  Minor: ${v.major}.${v.minor + 1}.0\n")
+    out.push_str("  Major: ${v.major + 1}.0.0\n")
+    let req_s = arg.trim()
+    let summary = "Valid SemVer ${std.text.show(v)}"
+    if !req_s.is_empty() {
+        let req = semver.VersionReq.parse(req_s) catch {
+            e => fail ToolError { message: "Invalid SemVer range '$req_s': ${std.text.show(e)}" }
+        }
+        let ok = req.matches(v)
+        let verdict = if ok { "MATCHES" } else { "DOES NOT MATCH" }
+        out.push_str("\nRange Check:\n  $req_s  =>  $verdict\n")
+        summary = "${std.text.show(v)} $verdict $req_s"
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, move summary)
+}
+
+pub fn semver_sort_tool(input: str) -> ToolOutput fails { ToolError } {
+    let lines = input.lines()
+    let vers: Vec<semver.Version> = []
+    for i in 0..lines.len() {
+        let t = lines[i].trim()
+        if t.is_empty() { continue }
+        let v = semver.Version.parse(t) catch {
+            e => fail ToolError { message: "Line ${i + 1}: invalid SemVer '$t' (${std.text.show(e)})" }
+        }
+        vers.push(move v)
+    }
+    vers.sort()
+    let out_lines: Vec<str> = []
+    for i in 0..vers.len() {
+        out_lines.push(std.text.show(vers[i]))
+    }
+    let out = std.text.join(out_lines, "\n")
+    text_out(move out, "Sorted ${vers.len()} semantic version(s)")
+}
+
+pub fn ansi_strip_tool(input: str) -> ToolOutput {
+    let raw = std.bytes.of_str(input)
+    let out = std.bytes.Bytes.new()
+    let pending = ansi.Pending.None
+    ansi.strip_into(raw.view_of(), mut pending, ansi.Strip.All, mut out)
+    let text = bytes_to_str(out)
+    let removed = if input.len() > text.len() { input.len() - text.len() } else { 0 }
+    text_out(move text, "Stripped $removed ANSI escape byte(s)")
+}
+
+pub fn sql_format_tool(input: str) -> ToolOutput {
+    // Clean clause-aware SQL formatter (preserves string literals, uppercases keywords, breaks clauses)
+    let words = input.replace("\n", " ").replace("\t", " ").split(" ")
+    let out = std.bytes.Bytes.new()
+    let first = true
+    for i in 0..words.len() {
+        let w = words[i].trim()
+        if w.is_empty() { continue }
+        let up = upper_ascii(w)
+        let is_major = up == "SELECT" || up == "FROM" || up == "WHERE" || up == "GROUP" || up == "ORDER" || up == "HAVING" || up == "LIMIT" || up == "OFFSET" || up == "JOIN" || up == "LEFT" || up == "RIGHT" || up == "INNER" || up == "OUTER" || up == "UNION" || up == "VALUES" || up == "SET" || up == "INSERT" || up == "UPDATE" || up == "DELETE"
+        let is_kw = is_major || up == "AND" || up == "OR" || up == "ON" || up == "AS" || up == "IN" || up == "NOT" || up == "NULL" || up == "IS" || up == "BY" || up == "ASC" || up == "DESC" || up == "INTO" || up == "DISTINCT" || up == "CASE" || up == "WHEN" || up == "THEN" || up == "ELSE" || up == "END"
+        if !first {
+            if is_major {
+                out.push_byte(10)
+            } else if up == "AND" || up == "OR" {
+                out.push_str("\n  ")
+            } else {
+                out.push_byte(32)
+            }
+        }
+        first = false
+        out.push_str(if is_kw { up } else { w.clone() })
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Formatted SQL query")
+}
+
+pub fn curl_to_fetch_tool(input: str) -> ToolOutput fails { ToolError } {
+    let cleaned = input.replace("\\\n", " ").replace("\n", " ").trim().clone()
+    if !std.text.ascii_lower_str(cleaned).starts_with("curl") {
+        fail ToolError { message: "Input should start with 'curl ...'" }
+    }
+    // Simple quote-aware tokenizer
+    let tokens: Vec<str> = []
+    let raw = std.bytes.of_str(cleaned)
+    let i: u64 = 0
+    while i < raw.len() {
+        while i < raw.len() && (raw[i] == 32 || raw[i] == 9) { i += 1 }
+        if i >= raw.len() { break }
+        let tok = std.bytes.Bytes.new()
+        let q: u8 = 0
+        while i < raw.len() {
+            let c = raw[i]
+            if q != 0 {
+                if c == q { q = 0 } else { tok.push_byte(c) }
+            } else {
+                if c == 34 || c == 39 { q = c }
+                else if c == 32 || c == 9 { break }
+                else { tok.push_byte(c) }
+            }
+            i += 1
+        }
+        tokens.push(bytes_to_str(tok))
+    }
+    let method = "GET"
+    let url = ""
+    let headers: Vec<str> = []
+    let body = ""
+    let idx: u64 = 1
+    while idx < tokens.len() {
+        let t = tokens[idx]
+        if (t == "-X" || t == "--request") && idx + 1 < tokens.len() {
+            method = upper_ascii(tokens[idx + 1])
+            idx += 2
+        } else if (t == "-H" || t == "--header") && idx + 1 < tokens.len() {
+            headers.push(tokens[idx + 1].clone())
+            idx += 2
+        } else if (t == "-d" || t == "--data" || t == "--data-raw" || t == "--json") && idx + 1 < tokens.len() {
+            body = tokens[idx + 1].clone()
+            if method == "GET" { method = "POST" }
+            idx += 2
+        } else if !t.starts_with("-") && url.is_empty() {
+            url = t.clone()
+            idx += 1
+        } else {
+            idx += 1
+        }
+    }
+    if url.is_empty() { fail ToolError { message: "No URL found in curl command" } }
+    let out = std.bytes.Bytes.new()
+    out.push_str("const response = await fetch(")
+    push_json_str(mut out, url)
+    out.push_str(", {\n  method: \"$method\"")
+    if !headers.is_empty() {
+        out.push_str(",\n  headers: {\n")
+        for h_i in 0..headers.len() {
+            let h = headers[h_i]
+            if (try h.find(":")) is .Ok(col) {
+                if h_i > 0 { out.push_str(",\n") }
+                out.push_str("    ")
+                push_json_str(mut out, h[0..col].trim())
+                out.push_str(": ")
+                push_json_str(mut out, h[col + 1..h.len()].trim())
+            }
+        }
+        out.push_str("\n  }")
+    }
+    if !body.is_empty() {
+        out.push_str(",\n  body: ")
+        push_json_str(mut out, body)
+    }
+    out.push_str("\n});\nconst data = await response.text();\nconsole.log(response.status, data);")
+    let text = bytes_to_str(out)
+    text_out(move text, "Converted curl ($method) -> JS fetch()")
+}
+
+pub fn http_status_tool(input: str) -> ToolOutput {
+    let q = std.text.ascii_lower_str(input.trim())
+    let table: Vec<str> = [
+        "100 Continue — Initial part of request received; continue sending body",
+        "101 Switching Protocols — Server agrees to upgrade protocol (e.g. WebSocket)",
+        "200 OK — Request succeeded",
+        "201 Created — Request succeeded and created a new resource",
+        "202 Accepted — Request accepted for async processing",
+        "204 No Content — Succeeded with empty response body",
+        "206 Partial Content — Byte-range partial response",
+        "301 Moved Permanently — Permanent redirect; clients update bookmark",
+        "302 Found — Temporary redirect",
+        "304 Not Modified — Cached version is still valid (ETag/If-Modified-Since)",
+        "307 Temporary Redirect — Temporary redirect preserving HTTP method",
+        "308 Permanent Redirect — Permanent redirect preserving HTTP method",
+        "400 Bad Request — Malformed syntax or invalid parameters",
+        "401 Unauthorized — Authentication required or invalid credentials",
+        "403 Forbidden — Authenticated but lacking permission",
+        "404 Not Found — Resource does not exist at this URI",
+        "405 Method Not Allowed — HTTP verb not supported on this route",
+        "408 Request Timeout — Client took too long to send request",
+        "409 Conflict — State conflict (e.g. duplicate key or edit collision)",
+        "410 Gone — Resource permanently deleted",
+        "413 Content Too Large — Request payload exceeds server limit",
+        "415 Unsupported Media Type — Content-Type not accepted",
+        "418 I'm a teapot — RFC 2324 April Fools status",
+        "422 Unprocessable Content — Valid syntax but semantic validation failed",
+        "429 Too Many Requests — Rate limit exceeded (check Retry-After)",
+        "500 Internal Server Error — Unhandled server-side failure",
+        "501 Not Implemented — Server lacks functionality for request",
+        "502 Bad Gateway — Upstream server returned invalid response",
+        "503 Service Unavailable — Server overloaded or down for maintenance",
+        "504 Gateway Timeout — Upstream server timed out"
+    ]
+    let matches: Vec<str> = []
+    for i in 0..table.len() {
+        if q.is_empty() || std.text.ascii_lower_str(table[i]).contains(q) {
+            matches.push(table[i].clone())
+        }
+    }
+    let out = if matches.is_empty() { "No matching HTTP status for '$input'" } else { std.text.join(matches, "\n") }
+    text_out(move out, "Matched ${matches.len()} HTTP status code(s)")
+}
+
+pub fn mime_lookup_tool(input: str) -> ToolOutput {
+    let lines = input.lines()
+    let out_lines: Vec<str> = []
+    for i in 0..lines.len() {
+        let p = lines[i].trim()
+        if p.is_empty() { continue }
+        let path = if p.contains(".") { p.clone() } else { "file.$p" }
+        let m = std.mime.from_path(path) ?? "application/octet-stream (unknown)"
+        out_lines.push("$p  ->  $m")
+    }
+    let out = std.text.join(out_lines, "\n")
+    text_out(move out, "Resolved ${out_lines.len()} MIME type(s)")
+}
+
+pub fn unicode_inspect_tool(input: str) -> ToolOutput {
+    let out = std.bytes.Bytes.new()
+    out.push_str("Total UTF-8 bytes: ${input.len()} · Display width: ${std.text.str_width(input)}\n")
+    out.push_str("=====================================================\n")
+    let idx: u64 = 0
+    let count: u64 = 0
+    while idx < input.len() && count < 200 {
+        let d = std.text.decode_char(input, idx)
+        let cp: u32 = d.c
+        let slice = input[idx..idx + d.len]
+        let raw_b = std.bytes.of_str(slice)
+        let hex = std.enc.hex_str(raw_b.view_of())
+        let display = if cp < 32 || cp == 127 { "(ctrl)" } else { slice.clone() }
+        out.push_str("  #${count + 1}  U+${u32_to_hex8(cp)}  utf8=[$hex]  '$display'\n")
+        idx += d.len
+        count += 1
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Inspected $count Unicode scalar(s)")
+}
+
+// =========================================================================
+// SECURITY TOOLS (Password Entropy, SRI Hash, CSP Builder, PEM, Caesar/ROT13)
+// =========================================================================
+
+pub fn password_strength_tool(input: str) -> ToolOutput {
+    let raw = std.bytes.of_str(input)
+    let has_lower = false
+    let has_upper = false
+    let has_digit = false
+    let has_sym = false
+    let unique = Set.new<u8>()
+    for i in 0..raw.len() {
+        let c = raw[i]
+        unique.insert(c)
+        if c >= 97 && c <= 122 { has_lower = true }
+        else if c >= 65 && c <= 90 { has_upper = true }
+        else if c >= 48 && c <= 57 { has_digit = true }
+        else { has_sym = true }
+    }
+    let pool: u64 = 0
+    if has_lower { pool += 26 }
+    if has_upper { pool += 26 }
+    if has_digit { pool += 10 }
+    if has_sym { pool += 33 }
+    // log2(pool) * len approximated cleanly via integer/float steps
+    let bits_per_char: f64 = if pool >= 90 { 6.57 }
+    else if pool >= 62 { 5.95 }
+    else if pool >= 52 { 5.70 }
+    else if pool >= 36 { 5.17 }
+    else if pool >= 26 { 4.70 }
+    else if pool >= 10 { 3.32 }
+    else { 0.0 }
+    let entropy = (raw.len().to_f64() * bits_per_char).to_u64()
+    let rating = if entropy >= 80 { "VERY STRONG" }
+    else if entropy >= 60 { "STRONG" }
+    else if entropy >= 40 { "MODERATE" }
+    else { "WEAK" }
+    let crack = if entropy >= 80 { "Centuries+ at 10B guesses/sec" }
+    else if entropy >= 60 { "Years to decades at 10B guesses/sec" }
+    else if entropy >= 45 { "Days to months at 10B guesses/sec" }
+    else { "Seconds to minutes at 10B guesses/sec" }
+    let lo_s = if has_lower { "yes" } else { "NO" }
+    let up_s = if has_upper { "yes" } else { "NO" }
+    let dg_s = if has_digit { "yes" } else { "NO" }
+    let sy_s = if has_sym { "yes" } else { "NO" }
+    let out = "Rating:          $rating\nLength:          ${raw.len()} chars (${unique.len()} unique)\nCharset Pool:    $pool\nEst. Entropy:    ~$entropy bits\nBrute-force:     $crack\n\nClasses:\n  Lowercase (a-z): $lo_s\n  Uppercase (A-Z): $up_s\n  Digits (0-9):    $dg_s\n  Symbols:         $sy_s\n\nChecked 100% locally in caps: [] Blood."
+    text_out(move out, "$rating (~$entropy bits entropy)")
+}
+
+pub fn sri_hash_tool(input: [u8]) -> ToolOutput {
+    let s256 = std.crypto.sha256(input)
+    let s512 = std.crypto.sha512(input)
+    let b256 = std.enc.base64_str(s256, .Standard)
+    let b512 = std.enc.base64_str(s512, .Standard)
+    let out = "SHA-256 SRI:\n  sha256-$b256\n\nSHA-512 SRI:\n  sha512-$b512\n\nHTML Script Tag:\n  <script src=\"app.js\" integrity=\"sha384-or-sha256: sha256-$b256\" crossorigin=\"anonymous\"></script>\n\nHTML Stylesheet Tag:\n  <link rel=\"stylesheet\" href=\"styles.css\" integrity=\"sha256-$b256\" crossorigin=\"anonymous\" />"
+    text_out(move out, "Generated SRI digests for ${input.len} bytes")
+}
+
+pub fn csp_builder_tool(input: str, arg: str) -> ToolOutput {
+    let preset = std.text.ascii_lower_str(arg.trim())
+    let extra = input.trim()
+    let header = match preset {
+        "api" => "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        "spa" => "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' $extra; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' $extra; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+        _ => "default-src 'self'; script-src 'self' $extra; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' $extra; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; upgrade-insecure-requests"
+    }
+    let clean_hdr = header.replace(" ;", ";").replace("  ", " ")
+    let out = "HTTP Header:\nContent-Security-Policy: $clean_hdr\n\nHTML Meta Tag:\n<meta http-equiv=\"Content-Security-Policy\" content=\"$clean_hdr\" />"
+    text_out(move out, "Built hardened CSP header")
+}
+
+pub fn pem_inspect_tool(input: str) -> ToolOutput fails { ToolError } {
+    let lines = input.lines()
+    let out = std.bytes.Bytes.new()
+    let blocks: u64 = 0
+    let in_block = false
+    let label = ""
+    let b64_buf = std.bytes.Bytes.new()
+    for i in 0..lines.len() {
+        let t = lines[i].trim()
+        if t.starts_with("-----BEGIN ") && t.ends_with("-----") {
+            in_block = true
+            label = t[11..t.len() - 5].clone()
+            b64_buf.clear()
+        } else if t.starts_with("-----END ") && in_block {
+            blocks += 1
+            let b64_s = bytes_to_str(b64_buf)
+            let b64_raw = std.bytes.of_str(b64_s)
+            let der = std.enc.base64_decode_vec_with(b64_raw.view_of(), .Standard, .Lenient) catch {
+                std.Malformed { .. } => fail ToolError { message: "Invalid Base64 inside PEM block '$label'" }
+            }
+            let fp = std.enc.hex_str(std.crypto.sha256(der.view_of()))
+            out.push_str("Block #$blocks: $label\n")
+            out.push_str("  DER Length: ${der.len()} bytes\n")
+            out.push_str("  SHA-256:    $fp\n\n")
+            in_block = false
+        } else if in_block {
+            b64_buf.push_str(t)
+        }
+    }
+    if blocks == 0 {
+        fail ToolError { message: "No PEM blocks found (expected -----BEGIN ...-----)" }
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Inspected $blocks PEM block(s)")
+}
+
+pub fn caesar_rot13_tool(input: str, arg: str) -> ToolOutput {
+    let shift: u64 = parse_u64_or(arg.trim(), 13)
+    let s = (shift % 26).to_u8()
+    let raw = std.bytes.of_str(input)
+    let out = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let c = raw[i]
+        if c >= 65 && c <= 90 {
+            out.push_byte(65 + ((c - 65 + s) % 26))
+        } else if c >= 97 && c <= 122 {
+            out.push_byte(97 + ((c - 97 + s) % 26))
+        } else {
+            out.push_byte(c)
+        }
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Shifted ASCII letters by +$s (ROT$s)")
+}

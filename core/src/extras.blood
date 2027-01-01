@@ -1,0 +1,920 @@
+namespace hemokit_core
+
+// =========================================================================
+// DESIGN TOOLS (Color Palette 50-950, CSS Gradient, Shadow, Type Scale, Aspect)
+// =========================================================================
+
+priv fn mix_u8(a: u8, b: u8, num: u64, den: u64) -> u8 {
+    let av = a.to_u64()
+    let bv = b.to_u64()
+    ((av * (den - num) + bv * num + den / 2) / den).to_u8()
+}
+
+priv fn hex_rgb(r: u8, g: u8, b: u8) -> str {
+    let arr = [r, g, b]
+    "#${std.enc.hex_str(arr)}"
+}
+
+pub fn color_palette_tool(input: str) -> ToolOutput fails { ToolError } {
+    let c = parse_color(input)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("Tailwind-Style 50-950 Scale for ${hex_rgb(c.r, c.g, c.b)}\n")
+    out.push_str("===========================================\n")
+    let stops = [50u64, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950]
+    let css = std.bytes.Bytes.new()
+    css.push_str(":root {\n")
+    for i in 0..stops.len() {
+        let st = stops[i]
+        let r = c.r
+        let g = c.g
+        let b = c.b
+        if st < 500 {
+            let t = 500 - st
+            r = mix_u8(c.r, 255, t, 520)
+            g = mix_u8(c.g, 255, t, 520)
+            b = mix_u8(c.b, 255, t, 520)
+        } else if st > 500 {
+            let t = st - 500
+            r = mix_u8(c.r, 0, t, 520)
+            g = mix_u8(c.g, 0, t, 520)
+            b = mix_u8(c.b, 0, t, 520)
+        }
+        let hx = hex_rgb(r, g, b)
+        out.push_str("  $st:  $hx   rgb($r, $g, $b)\n")
+        css.push_str("  --color-$st: $hx;\n")
+    }
+    css.push_str("}\n")
+    let comp = hex_rgb(255 - c.r, 255 - c.g, 255 - c.b)
+    out.push_str("\nComplementary: $comp\n\nCSS Custom Properties:\n")
+    out.push_str(bytes_to_str(css))
+    let text = bytes_to_str(out)
+    text_out(move text, "Generated 11-stop palette & CSS tokens for ${hex_rgb(c.r, c.g, c.b)}")
+}
+
+pub fn css_gradient_tool(input: str, arg: str) -> ToolOutput fails { ToolError } {
+    let parts = input.split(",")
+    let colors: Vec<str> = []
+    for i in 0..parts.len() {
+        let p = parts[i].trim()
+        if !p.is_empty() {
+            let c = parse_color(p)?
+            colors.push(hex_rgb(c.r, c.g, c.b))
+        }
+    }
+    if colors.len() < 2 {
+        fail ToolError { message: "Provide at least 2 comma-separated hex colors (e.g. #f43f5e, #7c3aed)" }
+    }
+    let angle = if arg.trim().is_empty() { "135deg" } else { arg.trim().clone() }
+    let list = std.text.join(colors, ", ")
+    let out = "Linear:\n  background: linear-gradient($angle, $list);\n\nRadial:\n  background: radial-gradient(circle at center, $list);\n\nConic:\n  background: conic-gradient(from 0deg, $list, ${colors[0]});\n\nText Gradient:\n  background: linear-gradient($angle, $list);\n  -webkit-background-clip: text;\n  color: transparent;"
+    text_out(move out, "Generated CSS gradients (${colors.len()} stops)")
+}
+
+pub fn css_shadow_tool(input: str) -> ToolOutput {
+    let preset = std.text.ascii_lower_str(input.trim())
+    let out = match preset {
+        "sm" => "box-shadow:\n  0 1px 2px rgba(0, 0, 0, 0.08),\n  0 2px 6px rgba(0, 0, 0, 0.06);"
+        "md" => "box-shadow:\n  0 2px 4px rgba(0, 0, 0, 0.08),\n  0 8px 16px rgba(0, 0, 0, 0.12);"
+        "lg" => "box-shadow:\n  0 2px 4px rgba(0, 0, 0, 0.06),\n  0 8px 16px rgba(0, 0, 0, 0.10),\n  0 24px 48px rgba(0, 0, 0, 0.18);"
+        "glow" => "box-shadow:\n  0 0 0 1px rgba(244, 63, 94, 0.35),\n  0 8px 30px rgba(244, 63, 94, 0.25);"
+        _ => "/* Soft Layered Elevation (sm / md / lg / glow) */\n.shadow-sm { box-shadow: 0 1px 2px rgba(0,0,0,0.08), 0 2px 6px rgba(0,0,0,0.06); }\n.shadow-md { box-shadow: 0 2px 4px rgba(0,0,0,0.08), 0 8px 16px rgba(0,0,0,0.12); }\n.shadow-lg { box-shadow: 0 2px 4px rgba(0,0,0,0.06), 0 8px 16px rgba(0,0,0,0.10), 0 24px 48px rgba(0,0,0,0.18); }\n.shadow-glow { box-shadow: 0 0 0 1px rgba(244,63,94,0.35), 0 8px 30px rgba(244,63,94,0.25); }"
+    }
+    text_out(move out, "Generated CSS box-shadow tokens")
+}
+
+priv fn fmt_f2(v: f64) -> str {
+    let neg = v < 0.0
+    let av = if neg { -v } else { v }
+    let scaled = (av * 100.0 + 0.5).to_u64()
+    let whole = scaled / 100
+    let frac = scaled % 100
+    let pad = if frac < 10 { "0" } else { "" }
+    let sign = if neg { "-" } else { "" }
+    "$sign$whole.$pad$frac"
+}
+
+pub fn type_scale_tool(input: str, arg: str) -> ToolOutput {
+    let base = parse_f64_or(input.trim(), 16.0)
+    let ratio = parse_f64_or(arg.trim(), 1.25)
+    let b = if base <= 4.0 { 16.0 } else { base }
+    let r = if ratio <= 1.01 { 1.25 } else { ratio }
+    let names = ["xs  (-2)", "sm  (-1)", "base (0)", "lg  (+1)", "xl  (+2)", "2xl (+3)", "3xl (+4)", "4xl (+5)"]
+    let cur = b / (r * r)
+    let out = std.bytes.Bytes.new()
+    out.push_str("Modular Type Scale (base=${fmt_f2(b)}px, ratio=${fmt_f2(r)})\n")
+    out.push_str("===============================================\n")
+    for i in 0..names.len() {
+        let rem = cur / 16.0
+        out.push_str("  ${names[i]}   ${fmt_f2(cur)}px   (${fmt_f2(rem)}rem)\n")
+        cur = cur * r
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Generated 8-step type scale")
+}
+
+priv fn gcd_u64(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 {
+        let t = x % y
+        x = y
+        y = t
+    }
+    x
+}
+
+pub fn aspect_ratio_tool(input: str) -> ToolOutput fails { ToolError } {
+    let s = std.text.ascii_lower_str(input.trim()).replace(":", "x").replace("/", "x").replace(" ", "")
+    let parts = s.split("x")
+    if parts.len() != 2 {
+        fail ToolError { message: "Enter dimensions like 1920x1080 or 16:9" }
+    }
+    let w = std.num.parse_u64(parts[0]) catch { _ => fail ToolError { message: "Invalid width" } }
+    let h = std.num.parse_u64(parts[1]) catch { _ => fail ToolError { message: "Invalid height" } }
+    if w == 0 || h == 0 { fail ToolError { message: "Width and height must be > 0" } }
+    let g = gcd_u64(w, h)
+    let rw = w / g
+    let rh = h / g
+    let dec = fmt_f2(w.to_f64() / h.to_f64())
+    let out = "Dimensions: ${w} x ${h}\nRatio:      ${rw}:${rh} ($dec:1)\nGCD:        $g\nPixels:     ${w * h}\n\nCommon Scaled Widths:\n  640  x ${(640 * rh) / rw}\n  1280 x ${(1280 * rh) / rw}\n  1920 x ${(1920 * rh) / rw}\n  2560 x ${(2560 * rh) / rw}\n  3840 x ${(3840 * rh) / rw}"
+    text_out(move out, "Aspect ratio ${rw}:${rh} ($dec:1)")
+}
+
+// =========================================================================
+// UTILITIES (Unit Convert, Timestamp, Duration, Stats, Roman, Morse, NATO, Lorem)
+// =========================================================================
+
+pub fn unit_convert_tool(input: str) -> ToolOutput fails { ToolError } {
+    // Format: "<number> <from> to <to>" or "<number> <from>"
+    let s = std.text.ascii_lower_str(input.trim()).replace(" to ", " ")
+    let raw_p = s.split(" ")
+    let p: Vec<str> = []
+    for i in 0..raw_p.len() {
+        if !raw_p[i].trim().is_empty() { p.push(raw_p[i].trim().clone()) }
+    }
+    if p.len() < 2 {
+        fail ToolError { message: "Format: '<value> <unit> to <unit>' (e.g. '100 km to mi', '72 f to c', '5 lb to kg')" }
+    }
+    let val = std.num.parse_f64(p[0]) catch { _ => fail ToolError { message: "Invalid number '${p[0]}'" } }
+    let u = p[1]
+    // Temperature
+    if u == "c" || u == "celsius" {
+        let f = val * 9.0 / 5.0 + 32.0
+        let k = val + 273.15
+        return text_out("${fmt_f2(val)} °C\n= ${fmt_f2(f)} °F\n= ${fmt_f2(k)} K", "Temperature converted")
+    }
+    if u == "f" || u == "fahrenheit" {
+        let c = (val - 32.0) * 5.0 / 9.0
+        let k = c + 273.15
+        return text_out("${fmt_f2(val)} °F\n= ${fmt_f2(c)} °C\n= ${fmt_f2(k)} K", "Temperature converted")
+    }
+    if u == "k" || u == "kelvin" {
+        let c = val - 273.15
+        let f = c * 9.0 / 5.0 + 32.0
+        return text_out("${fmt_f2(val)} K\n= ${fmt_f2(c)} °C\n= ${fmt_f2(f)} °F", "Temperature converted")
+    }
+    // Length (meters base)
+    let m_factor: f64 = match u {
+        "m" | "meter" | "meters" => 1.0
+        "km" | "kilometer" | "kilometers" => 1000.0
+        "cm" => 0.01
+        "mm" => 0.001
+        "mi" | "mile" | "miles" => 1609.344
+        "ft" | "foot" | "feet" => 0.3048
+        "in" | "inch" | "inches" => 0.0254
+        "yd" | "yard" | "yards" => 0.9144
+        _ => 0.0
+    }
+    if m_factor > 0.0 {
+        let m = val * m_factor
+        let out = "Input: ${fmt_f2(val)} $u\n\nLength Equivalents:\n  Meters (m):      ${fmt_f2(m)}\n  Kilometers (km): ${fmt_f2(m / 1000.0)}\n  Centimeters:     ${fmt_f2(m * 100.0)}\n  Miles (mi):      ${fmt_f2(m / 1609.344)}\n  Feet (ft):       ${fmt_f2(m / 0.3048)}\n  Inches (in):     ${fmt_f2(m / 0.0254)}"
+        return text_out(move out, "Converted length from $u")
+    }
+    // Mass (kg base)
+    let kg_factor: f64 = match u {
+        "kg" | "kilogram" | "kilograms" => 1.0
+        "g" | "gram" | "grams" => 0.001
+        "lb" | "lbs" | "pound" | "pounds" => 0.45359237
+        "oz" | "ounce" | "ounces" => 0.028349523
+        _ => 0.0
+    }
+    if kg_factor > 0.0 {
+        let kg = val * kg_factor
+        let out = "Input: ${fmt_f2(val)} $u\n\nMass Equivalents:\n  Kilograms (kg): ${fmt_f2(kg)}\n  Grams (g):      ${fmt_f2(kg * 1000.0)}\n  Pounds (lb):    ${fmt_f2(kg / 0.45359237)}\n  Ounces (oz):    ${fmt_f2(kg / 0.028349523)}"
+        return text_out(move out, "Converted mass from $u")
+    }
+    fail ToolError { message: "Supported units: c/f/k, m/km/cm/mm/mi/ft/in/yd, kg/g/lb/oz" }
+}
+
+pub fn timestamp_convert_tool(input: str) -> ToolOutput fails { ToolError } {
+    let s = input.trim()
+    if s.contains("T") || s.contains("-") {
+        let ts = std.time.parse_rfc3339(s) catch {
+            std.Malformed { .. } => fail ToolError { message: "Expected Unix seconds/ms or RFC3339 (e.g. 2027-01-01T00:00:00Z)" }
+        }
+        let secs = ts.ns / 1000000000
+        let ms = secs * 1000
+        let iso = std.time.format_rfc3339(ts)
+        let out = "RFC3339 (UTC): $iso\nUnix Seconds:  $secs\nUnix Millis:   $ms"
+        return text_out(move out, "Converted RFC3339 -> $secs")
+    }
+    let raw = std.num.parse_i64(s) catch {
+        _ => fail ToolError { message: "Expected Unix integer or RFC3339 string" }
+    }
+    let secs = if raw > 100000000000 || raw < -100000000000 { raw / 1000 } else { raw }
+    let ts = std.time.Timestamp { ns: secs * 1000000000 }
+    let iso = std.time.format_rfc3339(ts)
+    let out = "Unix Seconds:  $secs\nUnix Millis:   ${secs * 1000}\nRFC3339 (UTC): $iso"
+    text_out(move out, "$secs -> $iso")
+}
+
+pub fn duration_calc_tool(input: str) -> ToolOutput fails { ToolError } {
+    let s = std.text.ascii_lower_str(input.trim())
+    let total_sec: u64 = 0
+    if s.contains(":") {
+        let parts = s.split(":")
+        if parts.len() == 3 {
+            let h = std.num.parse_u64(parts[0]) catch { _ => fail ToolError { message: "Invalid hours" } }
+            let m = std.num.parse_u64(parts[1]) catch { _ => fail ToolError { message: "Invalid minutes" } }
+            let sc = std.num.parse_u64(parts[2]) catch { _ => fail ToolError { message: "Invalid seconds" } }
+            total_sec = h * 3600 + m * 60 + sc
+        } else if parts.len() == 2 {
+            let m = std.num.parse_u64(parts[0]) catch { _ => fail ToolError { message: "Invalid minutes" } }
+            let sc = std.num.parse_u64(parts[1]) catch { _ => fail ToolError { message: "Invalid seconds" } }
+            total_sec = m * 60 + sc
+        } else {
+            fail ToolError { message: "Use seconds (e.g. 9045) or HH:MM:SS" }
+        }
+    } else {
+        total_sec = std.num.parse_u64(s) catch { _ => fail ToolError { message: "Enter duration in seconds (e.g. 9045) or HH:MM:SS" } }
+    }
+    let days = total_sec / 86400
+    let rem = total_sec % 86400
+    let hrs = rem / 3600
+    let mins = (rem % 3600) / 60
+    let secs = rem % 60
+    let out = "Human:        ${days}d ${hrs}h ${mins}m ${secs}s\nTotal Secs:   $total_sec s\nMilliseconds: ${total_sec * 1000} ms\nMinutes:      ${fmt_f2(total_sec.to_f64() / 60.0)} min\nHours:        ${fmt_f2(total_sec.to_f64() / 3600.0)} hr\nDays:         ${fmt_f2(total_sec.to_f64() / 86400.0)} d"
+    text_out(move out, "${days}d ${hrs}h ${mins}m ${secs}s")
+}
+
+pub fn math_stats_tool(input: str) -> ToolOutput fails { ToolError } {
+    let cleaned = input.replace(",", " ").replace("\n", " ").replace("\t", " ").replace(";", " ")
+    let parts = cleaned.split(" ")
+    let nums: Vec<f64> = []
+    for i in 0..parts.len() {
+        let t = parts[i].trim()
+        if t.is_empty() { continue }
+        let v = std.num.parse_f64(t) catch {
+            _ => fail ToolError { message: "Invalid number '$t'" }
+        }
+        nums.push(v)
+    }
+    if nums.is_empty() {
+        fail ToolError { message: "Enter numbers separated by spaces, commas, or newlines" }
+    }
+    nums.sort_by { a, b =>
+        if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal }
+    }
+    let n = nums.len()
+    let sum = 0.0
+    for i in 0..n { sum += nums[i] }
+    let mean = sum / n.to_f64()
+    let var_sum = 0.0
+    for i in 0..n {
+        let d = nums[i] - mean
+        var_sum += d * d
+    }
+    let variance = var_sum / n.to_f64()
+    let stddev = variance.sqrt()
+    let median = if n % 2 == 1 { nums[n / 2] } else { (nums[n / 2 - 1] + nums[n / 2]) / 2.0 }
+    let p90 = nums[((n - 1) * 90) / 100]
+    let p95 = nums[((n - 1) * 95) / 100]
+    let p99 = nums[((n - 1) * 99) / 100]
+    let out = "Count:    $n\nSum:      ${fmt_f2(sum)}\nMean:     ${fmt_f2(mean)}\nMedian:   ${fmt_f2(median)}\nMin:      ${fmt_f2(nums[0])}\nMax:      ${fmt_f2(nums[n - 1])}\nRange:    ${fmt_f2(nums[n - 1] - nums[0])}\nVariance: ${fmt_f2(variance)}\nStd Dev:  ${fmt_f2(stddev)}\nP90:      ${fmt_f2(p90)}\nP95:      ${fmt_f2(p95)}\nP99:      ${fmt_f2(p99)}"
+    text_out(move out, "n=$n · mean=${fmt_f2(mean)} · median=${fmt_f2(median)} · sd=${fmt_f2(stddev)}")
+}
+
+priv fn roman_char_val(c: u8) -> u64 {
+    if c == 73 { 1 }
+    else if c == 86 { 5 }
+    else if c == 88 { 10 }
+    else if c == 76 { 50 }
+    else if c == 67 { 100 }
+    else if c == 68 { 500 }
+    else if c == 77 { 1000 }
+    else { 0 }
+}
+
+pub fn roman_convert_tool(input: str) -> ToolOutput fails { ToolError } {
+    let s = upper_ascii(input.trim())
+    if s.is_empty() { fail ToolError { message: "Enter an integer (1..3999) or Roman numeral (e.g. MMXXVII)" } }
+    if s.byte(0) >= 48 && s.byte(0) <= 57 {
+        let n = std.num.parse_u64(s) catch { _ => fail ToolError { message: "Invalid integer" } }
+        if n == 0 || n > 3999 { fail ToolError { message: "Roman numerals support 1..3999" } }
+        let vals = [1000u64, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+        let syms = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"]
+        let rem = n
+        let out = ""
+        for i in 0..vals.len() {
+            while rem >= vals[i] {
+                out.push(syms[i])
+                rem -= vals[i]
+            }
+        }
+        let rep = "$n -> $out"
+        return text_out(move out, move rep)
+    }
+    let raw = std.bytes.of_str(s)
+    let total: u64 = 0
+    for i in 0..raw.len() {
+        let v = roman_char_val(raw[i])
+        if v == 0 { fail ToolError { message: "Invalid Roman numeral character" } }
+        if i + 1 < raw.len() && roman_char_val(raw[i + 1]) > v {
+            total -= v
+        } else {
+            total += v
+        }
+    }
+    text_out("$total", "$s -> $total")
+}
+
+priv fn char_to_morse(c: u8) -> str {
+    if c == 65 { ".-" } else if c == 66 { "-..." } else if c == 67 { "-.-." } else if c == 68 { "-.." }
+    else if c == 69 { "." } else if c == 70 { "..-." } else if c == 71 { "--." } else if c == 72 { "...." }
+    else if c == 73 { ".." } else if c == 74 { ".---" } else if c == 75 { "-.-" } else if c == 76 { ".-.." }
+    else if c == 77 { "--" } else if c == 78 { "-." } else if c == 79 { "---" } else if c == 80 { ".--." }
+    else if c == 81 { "--.-" } else if c == 82 { ".-." } else if c == 83 { "..." } else if c == 84 { "-" }
+    else if c == 85 { "..-" } else if c == 86 { "...-" } else if c == 87 { ".--" } else if c == 88 { "-..-" }
+    else if c == 89 { "-.--" } else if c == 90 { "--.." }
+    else if c == 48 { "-----" } else if c == 49 { ".----" } else if c == 50 { "..---" } else if c == 51 { "...--" }
+    else if c == 52 { "....-" } else if c == 53 { "....." } else if c == 54 { "-...." } else if c == 55 { "--..." }
+    else if c == 56 { "---.." } else if c == 57 { "----." }
+    else if c == 32 { "/" } else { "" }
+}
+
+pub fn morse_encode_tool(input: str) -> ToolOutput {
+    let up = upper_ascii(input)
+    let raw = std.bytes.of_str(up)
+    let tokens: Vec<str> = []
+    for i in 0..raw.len() {
+        let m = char_to_morse(raw[i])
+        if !m.is_empty() { tokens.push(move m) }
+    }
+    let out = std.text.join(tokens, " ")
+    text_out(move out, "Encoded ${tokens.len()} Morse symbol(s)")
+}
+
+pub fn morse_decode_tool(input: str) -> ToolOutput {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    let raw_a = std.bytes.of_str(alpha)
+    let tokens = input.trim().split(" ")
+    let out = std.bytes.Bytes.new()
+    for i in 0..tokens.len() {
+        let t = tokens[i].trim()
+        if t.is_empty() { continue }
+        if t == "/" {
+            out.push_byte(32)
+            continue
+        }
+        for j in 0..raw_a.len() {
+            if char_to_morse(raw_a[j]) == t {
+                out.push_byte(raw_a[j])
+                break
+            }
+        }
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Decoded Morse code")
+}
+
+pub fn nato_phonetic_tool(input: str) -> ToolOutput {
+    let words = ["Alfa", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel", "India", "Juliett", "Kilo", "Lima", "Mike", "November", "Oscar", "Papa", "Quebec", "Romeo", "Sierra", "Tango", "Uniform", "Victor", "Whiskey", "X-ray", "Yankee", "Zulu"]
+    let up = upper_ascii(input)
+    let raw = std.bytes.of_str(up)
+    let parts: Vec<str> = []
+    for i in 0..raw.len() {
+        let c = raw[i]
+        if c >= 65 && c <= 90 {
+            parts.push(words[(c - 65).to_u64()].clone())
+        } else if c >= 48 && c <= 57 {
+            parts.push(up[i..i + 1].clone())
+        } else if c == 32 {
+            parts.push("[SPACE]")
+        }
+    }
+    let out = std.text.join(parts, " · ")
+    text_out(move out, "Spelled ${parts.len()} NATO phonetic token(s)")
+}
+
+pub fn lorem_gen_tool(input: str) -> ToolOutput {
+    let n = parse_u64_or(input.trim(), 3)
+    let count = if n == 0 { 1 } else if n > 50 { 50 } else { n }
+    let bank = [
+        "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.",
+        "Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.",
+        "Curabitur pretium tincidunt lacus. Nulla gravida orci a odio. Nullam varius, turpis et commodo pharetra, est eros bibendum elit, nec luctus magna felis sollicitudin mauris.",
+        "Integer in mauris eu nibh euismod gravida. Duis ac tellus et risus vulputate vehicula. Donec lobortis risus a elit. Etiam tempor. Ut ullamcorper, ligula eu tempor congue, eros est euismod turpis."
+    ]
+    let paras: Vec<str> = []
+    for i in 0..count {
+        paras.push(bank[i % bank.len()].clone())
+    }
+    let out = std.text.join(paras, "\n\n")
+    text_out(move out, "Generated $count paragraph(s) of Lorem Ipsum")
+}
+
+// =========================================================================
+// BUSINESS TOOLS (Margin, Loan/EMI, Discount, Compound Interest, Invoice HTML)
+// =========================================================================
+
+priv fn parse_csv_f64s(input: str) -> Vec<f64> fails { ToolError } {
+    let parts = input.replace("\n", ",").split(",")
+    let vals: Vec<f64> = []
+    for i in 0..parts.len() {
+        let t = parts[i].trim()
+        if t.is_empty() { continue }
+        let v = std.num.parse_f64(t) catch { _ => fail ToolError { message: "Invalid number '$t'" } }
+        vals.push(v)
+    }
+    vals
+}
+
+pub fn margin_calc_tool(input: str) -> ToolOutput fails { ToolError } {
+    let v = parse_csv_f64s(input)?
+    if v.len() < 2 { fail ToolError { message: "Enter 'cost, revenue' (e.g. 40, 100)" } }
+    let cost = v[0]
+    let rev = v[1]
+    if rev <= 0.0 || cost <= 0.0 { fail ToolError { message: "Cost and revenue must be > 0" } }
+    let profit = rev - cost
+    let margin = (profit / rev) * 100.0
+    let markup = (profit / cost) * 100.0
+    let out = "Cost:         $$${fmt_f2(cost)}\nRevenue:      $$${fmt_f2(rev)}\nGross Profit: $$${fmt_f2(profit)}\nGross Margin: ${fmt_f2(margin)}%\nMarkup:       ${fmt_f2(markup)}%"
+    text_out(move out, "Margin ${fmt_f2(margin)}% · Profit $$${fmt_f2(profit)}")
+}
+
+priv fn pow_f64(base: f64, exp: u64) -> f64 {
+    let r = 1.0
+    let b = base
+    let e = exp
+    while e > 0 {
+        if (e & 1) == 1 { r = r * b }
+        b = b * b
+        e = e >> 1
+    }
+    r
+}
+
+pub fn loan_calc_tool(input: str) -> ToolOutput fails { ToolError } {
+    let v = parse_csv_f64s(input)?
+    if v.len() < 3 { fail ToolError { message: "Enter 'principal, annual_rate%, months' (e.g. 25000, 6.5, 60)" } }
+    let p = v[0]
+    let rate = v[1] / 100.0 / 12.0
+    let months = v[2].to_u64()
+    if p <= 0.0 || months == 0 { fail ToolError { message: "Principal and months must be > 0" } }
+    let payment = if rate == 0.0 {
+        p / months.to_f64()
+    } else {
+        let f = pow_f64(1.0 + rate, months)
+        p * (rate * f) / (f - 1.0)
+    }
+    let total = payment * months.to_f64()
+    let interest = total - p
+    let out = "Principal:       $$${fmt_f2(p)}\nAnnual Rate:     ${fmt_f2(v[1])}%\nTerm:            $months months\n\nMonthly Payment: $$${fmt_f2(payment)}\nTotal Paid:      $$${fmt_f2(total)}\nTotal Interest:  $$${fmt_f2(interest)}"
+    text_out(move out, "$$${fmt_f2(payment)}/mo · $$${fmt_f2(interest)} total interest")
+}
+
+pub fn discount_calc_tool(input: str) -> ToolOutput fails { ToolError } {
+    let v = parse_csv_f64s(input)?
+    if v.len() < 2 { fail ToolError { message: "Enter 'price, discount%, [tax%]' (e.g. 120, 25, 8.25)" } }
+    let price = v[0]
+    let disc_pct = v[1]
+    let tax_pct = if v.len() >= 3 { v[2] } else { 0.0 }
+    let saved = price * disc_pct / 100.0
+    let sub = price - saved
+    let tax = sub * tax_pct / 100.0
+    let final_p = sub + tax
+    let out = "Original Price: $$${fmt_f2(price)}\nDiscount (${fmt_f2(disc_pct)}%): -$$${fmt_f2(saved)}\nSubtotal:       $$${fmt_f2(sub)}\nTax (${fmt_f2(tax_pct)}%):      +$$${fmt_f2(tax)}\nFinal Price:    $$${fmt_f2(final_p)}"
+    text_out(move out, "Final $$${fmt_f2(final_p)} (saved $$${fmt_f2(saved)})")
+}
+
+pub fn compound_interest_tool(input: str) -> ToolOutput fails { ToolError } {
+    let v = parse_csv_f64s(input)?
+    if v.len() < 3 { fail ToolError { message: "Enter 'principal, annual_rate%, years, [compounds_per_yr]' (e.g. 10000, 7, 10, 12)" } }
+    let p = v[0]
+    let r = v[1] / 100.0
+    let yrs = v[2].to_u64()
+    let n = if v.len() >= 4 { v[3].to_u64() } else { 12 }
+    if n == 0 { fail ToolError { message: "Compounds per year must be >= 1" } }
+    let final_bal = p * pow_f64(1.0 + r / n.to_f64(), n * yrs)
+    let gain = final_bal - p
+    let out = "Principal:     $$${fmt_f2(p)}\nAnnual Rate:   ${fmt_f2(v[1])}%\nYears:         $yrs (compounded ${n}x/yr)\n\nFinal Balance: $$${fmt_f2(final_bal)}\nInterest Gain: $$${fmt_f2(gain)}"
+    text_out(move out, "Final $$${fmt_f2(final_bal)} (+$$${fmt_f2(gain)})")
+}
+
+pub fn invoice_html_tool(input: str, arg: str) -> ToolOutput fails { ToolError } {
+    let title = if arg.trim().is_empty() { "INVOICE #001" } else { arg.trim().clone() }
+    let lines = input.lines()
+    let rows = std.bytes.Bytes.new()
+    let subtotal = 0.0
+    let count: u64 = 0
+    for i in 0..lines.len() {
+        let t = lines[i].trim()
+        if t.is_empty() { continue }
+        let p = t.split(",")
+        if p.len() < 3 { fail ToolError { message: "Line ${i + 1}: expected 'Item, Qty, UnitPrice'" } }
+        let qty = std.num.parse_f64(p[1].trim()) catch { _ => fail ToolError { message: "Invalid qty on line ${i + 1}" } }
+        let price = std.num.parse_f64(p[2].trim()) catch { _ => fail ToolError { message: "Invalid price on line ${i + 1}" } }
+        let line_tot = qty * price
+        subtotal += line_tot
+        count += 1
+        rows.push_str("<tr><td>${html_escape(p[0].trim())}</td><td style=\"text-align:right\">${fmt_f2(qty)}</td><td style=\"text-align:right\">$$${fmt_f2(price)}</td><td style=\"text-align:right\">$$${fmt_f2(line_tot)}</td></tr>\n")
+    }
+    let html = "<!doctype html><html><head><meta charset=\"utf-8\"><title>${html_escape(title)}</title><style>body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;color:#111}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{padding:10px;border-bottom:1px solid #ddd}th{text-align:left;background:#f8fafc}.tot{font-size:20px;font-weight:700;text-align:right;margin-top:20px}</style></head><body><h1>${html_escape(title)}</h1><table><thead><tr><th>Item</th><th style=\"text-align:right\">Qty</th><th style=\"text-align:right\">Price</th><th style=\"text-align:right\">Amount</th></tr></thead><tbody>\n${bytes_to_str(rows)}</tbody></table><div class=\"tot\">Total: $$${fmt_f2(subtotal)}</div></body></html>"
+    ToolOutput {
+        text: move html,
+        bytes: [],
+        is_binary: false,
+        mime: "text/html",
+        ext: "html",
+        report: "Generated printable HTML invoice ($count line items · $$${fmt_f2(subtotal)})",
+    }
+}
+
+// =========================================================================
+// SOCIAL & GENERATORS (Real QR Code -> SVG, UTM, OG Tags, SVG Badge, ASCII Table)
+// =========================================================================
+
+priv fn gf_mul(a: u8, b: u8) -> u8 {
+    let x = a.to_u64()
+    let y = b.to_u64()
+    let r: u64 = 0
+    for _i in 0..8 {
+        if (y & 1) != 0 { r = r ^ x }
+        let hi = (x & 128) != 0
+        x = (x << 1) & 255
+        if hi { x = x ^ 0x1D }
+        y = y >> 1
+    }
+    r.to_u8()
+}
+
+priv fn rs_encode(data: [u8], ecc_len: u64) -> Vec<u8> {
+    // Build generator polynomial (x - alpha^0)(x - alpha^1)...(x - alpha^(ecc_len-1))
+    let gen: Vec<u8> = [1]
+    let alpha: u8 = 1
+    for _k in 0..ecc_len {
+        let next: Vec<u8> = Vec.filled(gen.len() + 1, 0u8)
+        for j in 0..gen.len() {
+            next[j] = next[j] ^ gen[j]
+            next[j + 1] = next[j + 1] ^ gf_mul(gen[j], alpha)
+        }
+        gen = move next
+        alpha = gf_mul(alpha, 2)
+    }
+    let rem: Vec<u8> = Vec.filled(ecc_len, 0u8)
+    for i in 0..data.len {
+        let factor = data[i] ^ rem[0]
+        for j in 0..ecc_len - 1 {
+            rem[j] = rem[j + 1] ^ gf_mul(gen[j + 1], factor)
+        }
+        rem[ecc_len - 1] = gf_mul(gen[ecc_len], factor)
+    }
+    rem
+}
+
+priv fn qr_set_finder(mut grid: Vec<u8>, mut res: Vec<u8>, size: u64, r0: u64, c0: u64) {
+    for dr in 0..7 {
+        for dc in 0..7 {
+            let dark = dr == 0 || dr == 6 || dc == 0 || dc == 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4)
+            let idx = (r0 + dr) * size + (c0 + dc)
+            grid[idx] = if dark { 1 } else { 0 }
+            res[idx] = 1
+        }
+    }
+    // 1-module quiet separator around finder
+    let r_start = if r0 > 0 { r0 - 1 } else { 0 }
+    let r_end = if r0 + 7 < size { r0 + 8 } else { size }
+    let c_start = if c0 > 0 { c0 - 1 } else { 0 }
+    let c_end = if c0 + 7 < size { c0 + 8 } else { size }
+    for r in r_start..r_end {
+        for c in c_start..c_end {
+            let idx = r * size + c
+            if res[idx] == 0 {
+                grid[idx] = 0
+                res[idx] = 1
+            }
+        }
+    }
+}
+
+priv fn qr_set_align(mut grid: Vec<u8>, mut res: Vec<u8>, size: u64, cr: u64, cc: u64) {
+    for dr in 0..5 {
+        for dc in 0..5 {
+            let r = cr - 2 + dr
+            let c = cc - 2 + dc
+            let dark = dr == 0 || dr == 4 || dc == 0 || dc == 4 || (dr == 2 && dc == 2)
+            let idx = r * size + c
+            grid[idx] = if dark { 1 } else { 0 }
+            res[idx] = 1
+        }
+    }
+}
+
+pub fn qr_svg_tool(input: str) -> ToolOutput fails { ToolError } {
+    let raw = std.bytes.of_str(input)
+    // QR Versions 1..4, Level L (byte capacities: V1=17, V2=32, V3=53, V4=78)
+    let ver: u64 = if raw.len() <= 17 { 1 }
+    else if raw.len() <= 32 { 2 }
+    else if raw.len() <= 53 { 3 }
+    else if raw.len() <= 78 { 4 }
+    else { fail ToolError { message: "QR v1-v4 byte mode supports up to 78 UTF-8 bytes (got ${raw.len()})" } }
+
+    let size = 17 + ver * 4
+    let data_cw: u64 = if ver == 1 { 19 } else if ver == 2 { 34 } else if ver == 3 { 55 } else { 80 }
+    let ecc_cw: u64 = if ver == 1 { 7 } else if ver == 2 { 10 } else if ver == 3 { 15 } else { 20 }
+
+    // Build bit stream: Mode 0100 (4b) + len (8b) + data + terminator + pad bytes
+    let bits: Vec<u8> = []
+    bits.push(0); bits.push(1); bits.push(0); bits.push(0)
+    let n_u8 = raw.len().to_u8()
+    for b in 0..8 { bits.push((n_u8 >> (7 - b).to_u8()) & 1) }
+    for i in 0..raw.len() {
+        let byte = raw[i]
+        for b in 0..8 { bits.push((byte >> (7 - b).to_u8()) & 1) }
+    }
+    let cap_bits = data_cw * 8
+    for _t in 0..4 {
+        if bits.len() < cap_bits { bits.push(0) }
+    }
+    while bits.len() % 8 != 0 { bits.push(0) }
+    let cw: Vec<u8> = []
+    let bi: u64 = 0
+    while bi < bits.len() {
+        let v: u8 = 0
+        for k in 0..8 { v = (v << 1) | bits[bi + k] }
+        cw.push(v)
+        bi += 8
+    }
+    let pad_toggle = true
+    while cw.len() < data_cw {
+        cw.push(if pad_toggle { 0xEC } else { 0x11 })
+        pad_toggle = !pad_toggle
+    }
+    let ecc = rs_encode(cw.view_of(), ecc_cw)
+    for i in 0..ecc.len() { cw.push(ecc[i]) }
+
+    // Place function patterns
+    let grid: Vec<u8> = Vec.filled(size * size, 0u8)
+    let res: Vec<u8> = Vec.filled(size * size, 0u8)
+    qr_set_finder(mut grid, mut res, size, 0, 0)
+    qr_set_finder(mut grid, mut res, size, 0, size - 7)
+    qr_set_finder(mut grid, mut res, size, size - 7, 0)
+    if ver == 2 { qr_set_align(mut grid, mut res, size, 18, 18) }
+    if ver == 3 { qr_set_align(mut grid, mut res, size, 22, 22) }
+    if ver == 4 { qr_set_align(mut grid, mut res, size, 26, 26) }
+    // Timing patterns
+    for i in 8..size - 8 {
+        let d: u8 = if i % 2 == 0 { 1 } else { 0 }
+        if res[6 * size + i] == 0 { grid[6 * size + i] = d; res[6 * size + i] = 1 }
+        if res[i * size + 6] == 0 { grid[i * size + 6] = d; res[i * size + 6] = 1 }
+    }
+    // Dark module + reserve format info strips
+    grid[(4 * ver + 9) * size + 8] = 1
+    res[(4 * ver + 9) * size + 8] = 1
+    for i in 0..9 {
+        if i != 6 { res[8 * size + i] = 1; res[i * size + 8] = 1 }
+    }
+    for i in 0..8 {
+        res[8 * size + (size - 1 - i)] = 1
+        res[(size - 1 - i) * size + 8] = 1
+    }
+
+    // Place data bits in upward/downward 2-column zigzag with mask 0 ((r + c) % 2 == 0)
+    let bit_idx: u64 = 0
+    let total_bits = cw.len() * 8
+    let col = size
+    let upward = true
+    while col > 0 {
+        if col == 7 { col -= 1 }
+        let c_right = col - 1
+        for step in 0..size {
+            let r = if upward { size - 1 - step } else { step }
+            for dx in 0..2 {
+                let c = c_right - dx
+                let idx = r * size + c
+                if res[idx] == 0 {
+                    let bit: u8 = if bit_idx < total_bits {
+                        (cw[bit_idx / 8] >> (7 - (bit_idx % 8)).to_u8()) & 1
+                    } else { 0 }
+                    bit_idx += 1
+                    let masked: u8 = if (r + c) % 2 == 0 { bit ^ 1 } else { bit }
+                    grid[idx] = masked
+                }
+            }
+        }
+        upward = !upward
+        if col >= 2 { col -= 2 } else { break }
+    }
+
+    // Write format info for ECC Level L (01) + Mask 0 (000) -> 15-bit BCH + XOR 101010000010010 = 0x77C4 (111011111000100)
+    let fmt: u64 = 0x77C4
+    let f_r1 = [8u64, 8, 8, 8, 8, 8, 8, 8, 7, 5, 4, 3, 2, 1, 0]
+    let f_c1 = [0u64, 1, 2, 3, 4, 5, 7, 8, 8, 8, 8, 8, 8, 8, 8]
+    for i in 0..15 {
+        let bit: u8 = ((fmt >> (14 - i)) & 1).to_u8()
+        grid[f_r1[i] * size + f_c1[i]] = bit
+        if i < 7 {
+            grid[(size - 1 - i) * size + 8] = bit
+        } else {
+            grid[8 * size + (size - 15 + i)] = bit
+        }
+    }
+
+    // Emit crisp SVG with 4-module quiet zone
+    let vb = size + 8
+    let out = std.bytes.Bytes.new()
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $vb $vb\" width=\"320\" height=\"320\" shape-rendering=\"crispEdges\">\n")
+    out.push_str("  <rect width=\"$vb\" height=\"$vb\" fill=\"#ffffff\"/>\n")
+    out.push_str("  <path fill=\"#090b10\" d=\"")
+    for r in 0..size {
+        for c in 0..size {
+            if grid[r * size + c] == 1 {
+                out.push_str("M${c + 4} ${r + 4}h1v1h-1z")
+            }
+        }
+    }
+    out.push_str("\"/>\n</svg>")
+    let svg_text = bytes_to_str(out)
+    ToolOutput {
+        text: move svg_text,
+        bytes: [],
+        is_binary: false,
+        mime: "image/svg+xml",
+        ext: "svg",
+        report: "Generated scannable QR v$ver (${size}x${size} modules, ECC-L) SVG in pure caps: [] Blood",
+    }
+}
+
+pub fn utm_builder_tool(input: str, arg: str) -> ToolOutput fails { ToolError } {
+    let base = input.trim()
+    let u = std.url.parse(base) catch {
+        std.Malformed { .. } => fail ToolError { message: "Invalid base URL '$base'" }
+    }
+    let out = u.href()
+    let sep = if u.query is .Some(_) { "&" } else { "?" }
+    let parts = arg.split(",")
+    let keys = ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"]
+    let added: u64 = 0
+    for i in 0..parts.len() {
+        if i >= keys.len() { break }
+        let val = parts[i].trim()
+        if !val.is_empty() {
+            out.push(if added == 0 { sep } else { "&" })
+            out.push(keys[i])
+            out.push("=")
+            std.url.encode_component(mut out, val)
+            added += 1
+        }
+    }
+    text_out(move out, "Built UTM URL with $added parameter(s)")
+}
+
+pub fn og_tags_tool(input: str) -> ToolOutput {
+    let parts = input.split("|")
+    let title = if parts.len() > 0 { parts[0].trim() } else { "My Site" }
+    let desc = if parts.len() > 1 { parts[1].trim() } else { "Built with Blood" }
+    let url = if parts.len() > 2 { parts[2].trim() } else { "https://example.com" }
+    let img = if parts.len() > 3 { parts[3].trim() } else { "https://example.com/og.png" }
+    let out = "<meta property=\"og:type\" content=\"website\" />\n<meta property=\"og:title\" content=\"${html_escape(title)}\" />\n<meta property=\"og:description\" content=\"${html_escape(desc)}\" />\n<meta property=\"og:url\" content=\"${html_escape(url)}\" />\n<meta property=\"og:image\" content=\"${html_escape(img)}\" />\n<meta name=\"twitter:card\" content=\"summary_large_image\" />\n<meta name=\"twitter:title\" content=\"${html_escape(title)}\" />\n<meta name=\"twitter:description\" content=\"${html_escape(desc)}\" />\n<meta name=\"twitter:image\" content=\"${html_escape(img)}\" />"
+    text_out(move out, "Generated OpenGraph + Twitter Card meta tags")
+}
+
+pub fn svg_badge_tool(input: str) -> ToolOutput {
+    let parts = input.split("|")
+    let lbl = if parts.len() > 0 && !parts[0].trim().is_empty() { parts[0].trim() } else { "blood" }
+    let msg = if parts.len() > 1 && !parts[1].trim().is_empty() { parts[1].trim() } else { "caps: []" }
+    let col = if parts.len() > 2 && !parts[2].trim().is_empty() { parts[2].trim() } else { "#e11d48" }
+    let lw = lbl.len() * 7 + 16
+    let rw = msg.len() * 7 + 16
+    let tw = lw + rw
+    let lx = lw / 2
+    let rx = lw + rw / 2
+    let svg_str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$tw\" height=\"24\" role=\"img\" aria-label=\"${html_escape(lbl)}: ${html_escape(msg)}\">\n  <clipPath id=\"r\"><rect width=\"$tw\" height=\"24\" rx=\"5\" fill=\"#fff\"/></clipPath>\n  <g clip-path=\"url(#r)\">\n    <rect width=\"$lw\" height=\"24\" fill=\"#1e293b\"/>\n    <rect x=\"$lw\" width=\"$rw\" height=\"24\" fill=\"${html_escape(col)}\"/>\n  </g>\n  <g fill=\"#fff\" text-anchor=\"middle\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"12\" font-weight=\"600\">\n    <text x=\"$lx\" y=\"16\">${html_escape(lbl)}</text>\n    <text x=\"$rx\" y=\"16\">${html_escape(msg)}</text>\n  </g>\n</svg>"
+    ToolOutput {
+        text: move svg_str,
+        bytes: [],
+        is_binary: false,
+        mime: "image/svg+xml",
+        ext: "svg",
+        report: "Generated SVG badge ($lbl | $msg)",
+    }
+}
+
+pub fn ascii_table_tool(input: str) -> ToolOutput fails { ToolError } {
+    let rows = parse_csv_rows(input, 44)
+    if rows.is_empty() { fail ToolError { message: "Enter CSV rows to convert into a table" } }
+    let cols: u64 = 0
+    for r in 0..rows.len() {
+        if rows[r].len() > cols { cols = rows[r].len() }
+    }
+    let widths: Vec<u64> = Vec.filled(cols, 3)
+    for r in 0..rows.len() {
+        for c in 0..rows[r].len() {
+            let l = rows[r][c].trim().len()
+            if l > widths[c] { widths[c] = l }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    for r in 0..rows.len() {
+        out.push_str("|")
+        for c in 0..cols {
+            let cell = if c < rows[r].len() { rows[r][c].trim() } else { "" }
+            out.push_str(" $cell")
+            for _p in cell.len()..widths[c] { out.push_byte(32) }
+            out.push_str(" |")
+        }
+        out.push_byte(10)
+        if r == 0 {
+            out.push_str("|")
+            for c in 0..cols {
+                out.push_byte(32)
+                for _d in 0..widths[c] { out.push_byte(45) }
+                out.push_str(" |")
+            }
+            out.push_byte(10)
+        }
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Built Markdown table (${rows.len()} rows x $cols cols)")
+}
+
+// =========================================================================
+// EXTRA TEXT TOOLS (Word Wrap, Prefix/Suffix, Extract Entities)
+// =========================================================================
+
+pub fn text_wrap_tool(input: str, arg: str) -> ToolOutput {
+    let w = parse_u64_or(arg.trim(), 72)
+    let max_w = if w < 10 { 10 } else { w }
+    let words = input.replace("\n", " ").split(" ")
+    let out = std.bytes.Bytes.new()
+    let line_len: u64 = 0
+    for i in 0..words.len() {
+        let word = words[i].trim()
+        if word.is_empty() { continue }
+        if line_len > 0 && line_len + 1 + word.len() > max_w {
+            out.push_byte(10)
+            line_len = 0
+        }
+        if line_len > 0 {
+            out.push_byte(32)
+            line_len += 1
+        }
+        out.push_str(word)
+        line_len += word.len()
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Wrapped text to max $max_w columns")
+}
+
+pub fn line_prefix_suffix_tool(input: str, arg: str) -> ToolOutput {
+    let pre = ""
+    let suf = ""
+    if (try arg.find("|")) is .Ok(idx) {
+        pre = arg[0..idx].clone()
+        suf = arg[idx + 1..arg.len()].clone()
+    } else {
+        pre = arg.clone()
+    }
+    let lines = input.lines()
+    let res: Vec<str> = []
+    for i in 0..lines.len() {
+        res.push("$pre${lines[i]}$suf")
+    }
+    let out = std.text.join(res, "\n")
+    text_out(move out, "Wrapped ${lines.len()} line(s)")
+}
+
+pub fn extract_entities_tool(input: str) -> ToolOutput {
+    let urls: Vec<str> = []
+    let emails: Vec<str> = []
+    let ips: Vec<str> = []
+    let tokens = input.replace("\n", " ").replace(",", " ").replace("(", " ").replace(")", " ").replace("<", " ").replace(">", " ").replace("\"", " ").split(" ")
+    for i in 0..tokens.len() {
+        let t = tokens[i].trim()
+        if t.starts_with("http://") || t.starts_with("https://") {
+            if !urls.contains(t) { urls.push(t.clone()) }
+        } else if t.contains("@") && t.contains(".") && !t.starts_with("@") {
+            if !emails.contains(t) { emails.push(t.clone()) }
+        } else {
+            let rb = std.bytes.of_str(t)
+            if rb.len() >= 7 && match_ipv4(rb.view_of(), 0) is .Some(end_p) && end_p == rb.len() {
+                if !ips.contains(t) { ips.push(t.clone()) }
+            }
+        }
+    }
+    let url_s = if urls.is_empty() { "  (none)" } else { std.text.join(urls, "\n") }
+    let em_s = if emails.is_empty() { "  (none)" } else { std.text.join(emails, "\n") }
+    let ip_s = if ips.is_empty() { "  (none)" } else { std.text.join(ips, "\n") }
+    let out = "URLs (${urls.len()}):\n$url_s\n\nEmails (${emails.len()}):\n$em_s\n\nIPv4 Addresses (${ips.len()}):\n$ip_s"
+    text_out(move out, "Found ${urls.len()} URLs, ${emails.len()} emails, ${ips.len()} IPs")
+}

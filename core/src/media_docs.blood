@@ -1,0 +1,641 @@
+namespace hemokit_core
+
+// =========================================================================
+// PDF TOOLS (via official pure Blood `pdf` package)
+// =========================================================================
+
+pub fn pdf_inspect_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let doc = pdf.parse_doc(input) catch {
+        e => fail ToolError { message: "PDF parse error: ${pdf.format_pdf_error(e)}" }
+    }
+    let pages = pdf.collect_pages(input, mut doc) catch {
+        e => fail ToolError { message: "PDF pages error: ${pdf.format_pdf_error(e)}" }
+    }
+    let info_note = ""
+    let info = pdf.read_info(input, mut doc) catch {
+        e => {
+            info_note = " (info unreadable: ${pdf.format_pdf_error(e)})"
+            pdf.Info {}
+        }
+    }
+    let out_note = ""
+    let outlines = pdf.read_outlines(input, mut doc, pages.view_of()) catch {
+        e => {
+            out_note = " (outlines unreadable: ${pdf.format_pdf_error(e)})"
+            []
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("PDF Forensic Report (${input.len} bytes)$info_note\n")
+    out.push_str("======================================\n")
+    out.push_str("Pages:    ${pages.len()}\n")
+    if info.title is .Some(v) { out.push_str("Title:    $v\n") }
+    if info.author is .Some(v) { out.push_str("Author:   $v\n") }
+    if info.subject is .Some(v) { out.push_str("Subject:  $v\n") }
+    if info.creator is .Some(v) { out.push_str("Creator:  $v\n") }
+    if info.producer is .Some(v) { out.push_str("Producer: $v\n") }
+    out.push_str("Outlines: ${outlines.len()} bookmark(s)$out_note\n")
+    // Scan raw PDF bytes for potentially active content keywords
+    let raw_str = std.text.from_utf8_slice(input) catch { std.Malformed { .. } => "[binary-pdf]" }
+    let has_js = raw_str.contains("/JavaScript") || raw_str.contains("/JS")
+    let has_open = raw_str.contains("/OpenAction") || raw_str.contains("/AA")
+    let has_launch = raw_str.contains("/Launch")
+    let js_s = if has_js { "DETECTED" } else { "none" }
+    let open_s = if has_open { "DETECTED" } else { "none" }
+    let launch_s = if has_launch { "DETECTED" } else { "none" }
+    out.push_str("\nActive-Content Scan:\n")
+    out.push_str("  /JavaScript or /JS: $js_s\n")
+    out.push_str("  /OpenAction or /AA: $open_s\n")
+    out.push_str("  /Launch action:     $launch_s\n")
+    let text = bytes_to_str(out)
+    text_out(move text, "PDF inspected: ${pages.len()} page(s), ${input.len} bytes")
+}
+
+pub fn pdf_extract_text_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let doc = pdf.parse_doc(input) catch {
+        e => fail ToolError { message: "PDF parse error: ${pdf.format_pdf_error(e)}" }
+    }
+    let pages = pdf.collect_pages(input, mut doc) catch {
+        e => fail ToolError { message: "PDF pages error: ${pdf.format_pdf_error(e)}" }
+    }
+    let out = std.bytes.Bytes.new()
+    pdf.extract_all_text(input, mut doc, pages.view_of(), mut out) catch {
+        e => fail ToolError { message: "PDF text extraction failed: ${pdf.format_pdf_error(e)}" }
+    }
+    let text = bytes_to_str(out)
+    let n = text.len()
+    text_out(move text, "Extracted $n bytes of text from ${pages.len()} page(s)")
+}
+
+pub fn pdf_split_tool(input: [u8], arg: str) -> ToolOutput fails { ToolError } {
+    let doc = pdf.parse_doc(input) catch {
+        e => fail ToolError { message: "PDF parse error: ${pdf.format_pdf_error(e)}" }
+    }
+    let pages = pdf.collect_pages(input, mut doc) catch {
+        e => fail ToolError { message: "PDF pages error: ${pdf.format_pdf_error(e)}" }
+    }
+    let spec = if arg.trim().is_empty() { "1" } else { arg.trim().clone() }
+    let selected = pdf.parse_page_spec(spec, pages.len()) catch {
+        e => fail ToolError { message: "Invalid page spec '$spec': ${pdf.format_pdf_error(e)}" }
+    }
+    let w = pdf.Writer.new(input.len)
+    pdf.append_doc_pages(mut w, input, mut doc, pages.view_of(), selected.view_of()) catch {
+        e => fail ToolError { message: "PDF split failed: ${pdf.format_pdf_error(e)}" }
+    }
+    pdf.finish_pdf(mut w) catch {
+        e => fail ToolError { message: "PDF finalize failed: ${pdf.format_pdf_error(e)}" }
+    }
+    let out_bytes = std.bytes.Bytes.into_vec(move w.out)
+    let report = "Split PDF: extracted ${selected.len()} of ${pages.len()} page(s) ($spec) -> ${out_bytes.len()} bytes"
+    binary_out(move out_bytes, "application/pdf", "pdf", move report)
+}
+
+// =========================================================================
+// IMAGE TOOLS (via official pure Blood `image` package)
+// =========================================================================
+
+priv fn decode_img(input: [u8]) -> image.Image fails { ToolError } {
+    image.decode(input, image.Caps.default()) catch {
+        _ => fail ToolError { message: "Could not decode image (supported: PNG, JPEG, GIF, WebP, BMP, QOI, PPM, TGA, TIFF)" }
+    }
+}
+
+pub fn img_inspect_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let h = image.probe(input, image.Caps.default()) ?? fail ToolError { message: "Unrecognized image format" }
+    let mp = (h.w.to_u64() * h.h.to_u64())
+    let alpha = if h.has_alpha { "yes" } else { "no" }
+    let out = "Format:     ${std.text.show(h.format)}\nDimensions: ${h.w} x ${h.h} px\nPixels:     $mp\nChannels:   ${h.channels}\nHas Alpha:  $alpha\nFile Size:  ${input.len} bytes"
+    text_out(move out, "${std.text.show(h.format)} ${h.w}x${h.h} (${input.len} B)")
+}
+
+pub fn img_resize_tool(input: [u8], arg: str) -> ToolOutput fails { ToolError } {
+    let img = decode_img(input)?
+    let spec = std.text.ascii_lower_str(arg.trim())
+    let target_w: u32 = img.w
+    let target_h: u32 = img.h
+    if spec.is_empty() {
+        target_w = if img.w > 2 { img.w / 2 } else { 1 }
+        target_h = if img.h > 2 { img.h / 2 } else { 1 }
+    } else if spec.ends_with("%") {
+        let pct = std.num.parse_u64(spec[0..spec.len() - 1]) catch {
+            std.Malformed { .. } => fail ToolError { message: "Invalid percentage '$spec' (e.g. 50%)" }
+            std.Overflow { .. } => fail ToolError { message: "Percentage too large" }
+        }
+        if pct == 0 || pct > 1000 { fail ToolError { message: "Scale percentage must be 1%..1000%" } }
+        target_w = ((img.w.to_u64() * pct + 50) / 100).to_u32()
+        target_h = ((img.h.to_u64() * pct + 50) / 100).to_u32()
+        if target_w == 0 { target_w = 1 }
+        if target_h == 0 { target_h = 1 }
+    } else if spec.contains("x") {
+        let parts = spec.split("x")
+        if parts.len() != 2 { fail ToolError { message: "Use WxH (e.g. 800x600) or percentage (e.g. 50%)" } }
+        let pw = std.num.parse_u64(parts[0].trim()) catch {
+            std.Malformed { .. } => fail ToolError { message: "Invalid width in '$spec'" }
+            std.Overflow { .. } => fail ToolError { message: "Width too large" }
+        }
+        let ph = std.num.parse_u64(parts[1].trim()) catch {
+            std.Malformed { .. } => fail ToolError { message: "Invalid height in '$spec'" }
+            std.Overflow { .. } => fail ToolError { message: "Height too large" }
+        }
+        if pw == 0 || ph == 0 || pw > 8192 || ph > 8192 { fail ToolError { message: "Dimensions must be 1..8192" } }
+        target_w = pw.to_u32()
+        target_h = ph.to_u32()
+    } else {
+        let pw = std.num.parse_u64(spec) catch {
+            std.Malformed { .. } => fail ToolError { message: "Use WxH (e.g. 800x600), width (e.g. 512), or 50%" }
+            std.Overflow { .. } => fail ToolError { message: "Width too large" }
+        }
+        if pw == 0 || pw > 8192 { fail ToolError { message: "Width must be 1..8192" } }
+        target_w = pw.to_u32()
+        target_h = ((img.h.to_u64() * pw) / img.w.to_u64()).to_u32()
+        if target_h == 0 { target_h = 1 }
+    }
+    let resized = image.resize(img, target_w, target_h) catch {
+        _ => fail ToolError { message: "Image resize failed" }
+    }
+    let encoded = image.png_encode(resized) catch {
+        _ => fail ToolError { message: "PNG encoding failed" }
+    }
+    let report = "Resized ${img.w}x${img.h} -> ${target_w}x${target_h} PNG (${encoded.len()} bytes)"
+    binary_out(move encoded, "image/png", "png", move report)
+}
+
+pub fn img_crop_tool(input: [u8], arg: str) -> ToolOutput fails { ToolError } {
+    let img = decode_img(input)?
+    let parts = arg.trim().split(",")
+    if parts.len() != 4 {
+        fail ToolError { message: "Specify crop rectangle as x,y,w,h (e.g. 10,10,200,200)" }
+    }
+    let rx = std.num.parse_u64(parts[0].trim()) catch { _ => fail ToolError { message: "Invalid x" } }
+    let ry = std.num.parse_u64(parts[1].trim()) catch { _ => fail ToolError { message: "Invalid y" } }
+    let rw = std.num.parse_u64(parts[2].trim()) catch { _ => fail ToolError { message: "Invalid w" } }
+    let rh = std.num.parse_u64(parts[3].trim()) catch { _ => fail ToolError { message: "Invalid h" } }
+    let rect = image.Rect { x: rx.to_u32(), y: ry.to_u32(), w: rw.to_u32(), h: rh.to_u32() }
+    let cropped = image.crop(img, rect) catch {
+        _ => fail ToolError { message: "Crop rectangle ($rx,$ry,$rw,$rh) out of bounds for ${img.w}x${img.h}" }
+    }
+    let encoded = image.png_encode(cropped) catch {
+        _ => fail ToolError { message: "PNG encode failed" }
+    }
+    binary_out(move encoded, "image/png", "png", "Cropped ${img.w}x${img.h} -> ${rw}x${rh} at ($rx,$ry)")
+}
+
+pub fn img_convert_tool(input: [u8], target: str, arg: str) -> ToolOutput fails { ToolError } {
+    let img = decode_img(input)?
+    let w = img.w
+    let h = img.h
+    match target {
+        "png" => {
+            let enc = image.png_encode(img) catch { _ => fail ToolError { message: "PNG encode failed" } }
+            let n = enc.len()
+            binary_out(move enc, "image/png", "png", "Converted ${w}x${h} -> PNG ($n B)")
+        }
+        "jpeg" => {
+            let q = parse_u64_or(arg.trim(), 85)
+            let q_clamped: u32 = if q < 1 { 1 } else if q > 100 { 100 } else { q.to_u32() }
+            let enc = image.jpeg_encode(img, q_clamped) catch { _ => fail ToolError { message: "JPEG encode failed" } }
+            let n = enc.len()
+            binary_out(move enc, "image/jpeg", "jpg", "Converted ${w}x${h} -> JPEG q=$q_clamped ($n B)")
+        }
+        "bmp" => {
+            let enc = image.bmp_encode(img) catch { _ => fail ToolError { message: "BMP encode failed" } }
+            let n = enc.len()
+            binary_out(move enc, "image/bmp", "bmp", "Converted ${w}x${h} -> BMP ($n B)")
+        }
+        "gif" => {
+            let enc = image.gif_encode(img) catch { _ => fail ToolError { message: "GIF encode failed" } }
+            let n = enc.len()
+            binary_out(move enc, "image/gif", "gif", "Converted ${w}x${h} -> GIF ($n B)")
+        }
+        _ => fail ToolError { message: "Unsupported target format '$target'" }
+    }
+}
+
+pub fn img_filter_tool(input: [u8], mode: str) -> ToolOutput fails { ToolError } {
+    let img = decode_img(input)?
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    let out_w = img.w
+    let out_h = img.h
+    let dst = Vec.filled(img.pixels.len(), 0u8)
+
+    if mode == "grayscale" {
+        let i: u64 = 0
+        while i + 3 < img.pixels.len() {
+            let r = img.pixels[i].to_u64()
+            let g = img.pixels[i + 1].to_u64()
+            let b = img.pixels[i + 2].to_u64()
+            let lum = ((r * 299 + g * 587 + b * 114) / 1000).to_u8()
+            dst[i] = lum
+            dst[i + 1] = lum
+            dst[i + 2] = lum
+            dst[i + 3] = img.pixels[i + 3]
+            i += 4
+        }
+    } else if mode == "invert" {
+        let i: u64 = 0
+        while i + 3 < img.pixels.len() {
+            dst[i] = 255 - img.pixels[i]
+            dst[i + 1] = 255 - img.pixels[i + 1]
+            dst[i + 2] = 255 - img.pixels[i + 2]
+            dst[i + 3] = img.pixels[i + 3]
+            i += 4
+        }
+    } else if mode == "flip-h" {
+        for y in 0..h {
+            for x in 0..w {
+                let s = (y * w + x) * 4
+                let d = (y * w + (w - 1 - x)) * 4
+                dst[d] = img.pixels[s]
+                dst[d + 1] = img.pixels[s + 1]
+                dst[d + 2] = img.pixels[s + 2]
+                dst[d + 3] = img.pixels[s + 3]
+            }
+        }
+    } else if mode == "flip-v" {
+        for y in 0..h {
+            for x in 0..w {
+                let s = (y * w + x) * 4
+                let d = ((h - 1 - y) * w + x) * 4
+                dst[d] = img.pixels[s]
+                dst[d + 1] = img.pixels[s + 1]
+                dst[d + 2] = img.pixels[s + 2]
+                dst[d + 3] = img.pixels[s + 3]
+            }
+        }
+    } else if mode == "rotate-90" {
+        out_w = img.h
+        out_h = img.w
+        for y in 0..h {
+            for x in 0..w {
+                let s = (y * w + x) * 4
+                let nx = h - 1 - y
+                let ny = x
+                let d = (ny * h + nx) * 4
+                dst[d] = img.pixels[s]
+                dst[d + 1] = img.pixels[s + 1]
+                dst[d + 2] = img.pixels[s + 2]
+                dst[d + 3] = img.pixels[s + 3]
+            }
+        }
+    } else if mode == "rotate-180" {
+        for y in 0..h {
+            for x in 0..w {
+                let s = (y * w + x) * 4
+                let d = ((h - 1 - y) * w + (w - 1 - x)) * 4
+                dst[d] = img.pixels[s]
+                dst[d + 1] = img.pixels[s + 1]
+                dst[d + 2] = img.pixels[s + 2]
+                dst[d + 3] = img.pixels[s + 3]
+            }
+        }
+    } else {
+        fail ToolError { message: "Unknown image filter '$mode'" }
+    }
+
+    let out_img = image.Image { w: out_w, h: out_h, pixels: move dst }
+    let enc = image.png_encode(out_img) catch { _ => fail ToolError { message: "PNG encode failed" } }
+    let n = enc.len()
+    binary_out(move enc, "image/png", "png", "Applied '$mode' (${out_w}x${out_h} PNG, $n B)")
+}
+
+pub fn img_palette_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let img = decode_img(input)?
+    // Quantize RGB into 16x16x16 buckets (4-bit per channel) and find top 8 dominant colors
+    let counts = Map.new<u64, u64>()
+    let step: u64 = if img.pixels.len() > 400000 { 16 } else { 4 }
+    let i: u64 = 0
+    while i + 3 < img.pixels.len() {
+        if img.pixels[i + 3] >= 128 {
+            let rq = (img.pixels[i] / 16).to_u64()
+            let gq = (img.pixels[i + 1] / 16).to_u64()
+            let bq = (img.pixels[i + 2] / 16).to_u64()
+            let key = (rq << 8) | (gq << 4) | bq
+            let cur = counts.lookup(key) ?? 0
+            counts.insert(key, cur + 1)
+        }
+        i += step
+    }
+    let keys = counts.keys_view()
+    let used = Set.new<u64>()
+    let out = std.bytes.Bytes.new()
+    out.push_str("Dominant Color Palette (${img.w}x${img.h})\n")
+    out.push_str("=================================\n")
+    let top_n = if keys.len < 8 { keys.len } else { 8 }
+    for rank in 0..top_n {
+        let best_k: u64 = 0
+        let best_v: u64 = 0
+        for j in 0..keys.len {
+            let k = keys[j]
+            if !used.contains(k) {
+                let v = counts.lookup(k) ?? 0
+                if v > best_v {
+                    best_v = v
+                    best_k = k
+                }
+            }
+        }
+        if best_v == 0 { break }
+        used.insert(best_k)
+        let r = (((best_k >> 8) & 15) * 17).to_u8()
+        let g = (((best_k >> 4) & 15) * 17).to_u8()
+        let b = ((best_k & 15) * 17).to_u8()
+        let rgb_b = [r, g, b]
+        out.push_str("  #${rank + 1}  #${std.enc.hex_str(rgb_b)}   rgb($r, $g, $b)   ($best_v samples)\n")
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Extracted $top_n dominant palette colors from ${img.w}x${img.h} image")
+}
+
+// =========================================================================
+// SVG & MERMAID TOOLS (via official pure Blood `svg` and `mermaid` packages)
+// =========================================================================
+
+pub fn svg_to_png_tool(input: [u8], arg: str) -> ToolOutput fails { ToolError } {
+    let w: u64 = 512
+    let h: u64 = 512
+    let spec = std.text.ascii_lower_str(arg.trim())
+    if !spec.is_empty() {
+        if spec.contains("x") {
+            let parts = spec.split("x")
+            if parts.len() == 2 {
+                w = parse_u64_or(parts[0].trim(), 512)
+                h = parse_u64_or(parts[1].trim(), 512)
+            }
+        } else {
+            let side = parse_u64_or(spec, 512)
+            w = side
+            h = side
+        }
+    }
+    if w == 0 || h == 0 || w > 4096 || h > 4096 {
+        fail ToolError { message: "Render dimensions must be 1..4096 (e.g. 512x512)" }
+    }
+    let surf = svg.render(input, w, h) catch {
+        _ => fail ToolError { message: "Failed to rasterize SVG" }
+    }
+    let img = image.Image { w: surf.width.to_u32(), h: surf.height.to_u32(), pixels: move surf.pixels }
+    let png = image.png_encode(img) catch {
+        _ => fail ToolError { message: "Failed to encode rendered PNG" }
+    }
+    let n = png.len()
+    binary_out(move png, "image/png", "png", "Rasterized SVG to ${w}x${h} PNG ($n bytes, caps: [])")
+}
+
+pub fn mermaid_to_svg_tool(input: str, arg: str) -> ToolOutput fails { ToolError } {
+    let theme = std.text.ascii_lower_str(arg.trim())
+    let style = if theme == "light" { mermaid.Style.light() } else { mermaid.Style.dark() }
+    let svg_str = mermaid.render_svg(input, style) catch {
+        _ => fail ToolError { message: "Invalid Mermaid diagram syntax" }
+    }
+    let theme_lbl = if theme == "light" { "light" } else { "dark" }
+    ToolOutput {
+        text: move svg_str,
+        bytes: [],
+        is_binary: false,
+        mime: "image/svg+xml",
+        ext: "svg",
+        report: "Rendered Mermaid diagram to SVG ($theme_lbl theme, caps: [])",
+    }
+}
+
+pub fn mermaid_to_text_tool(input: str) -> ToolOutput fails { ToolError } {
+    let art = mermaid.render_text(input) catch {
+        _ => fail ToolError { message: "Invalid Mermaid diagram syntax" }
+    }
+    text_out(move art, "Rendered Mermaid diagram to Unicode text art")
+}
+
+// =========================================================================
+// ARCHIVE, COMPRESSION & BINARY FORENSICS (zip, tar, gzip, zstd, binfmt, gguf)
+// =========================================================================
+
+pub fn zip_inspect_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let arch = zip.Archive.from_bytes(input) catch {
+        e => fail ToolError { message: "Invalid ZIP archive: ${std.text.show(e)}" }
+    }
+    let entries = arch.entries()
+    let out = std.bytes.Bytes.new()
+    out.push_str("ZIP Forensic Security Inspection (${input.len} bytes, ${entries.len} entries)\n")
+    out.push_str("==================================================================\n")
+    let total_uncomp: u64 = 0
+    let total_comp: u64 = 0
+    let hazards: u64 = 0
+    for i in 0..entries.len {
+        let e = entries[i]
+        let comp = e.raw_compressed.len()
+        total_comp += comp
+        total_uncomp += e.uncompressed_size
+        let path_bad = e.path.contains("..") || e.path.starts_with("/") || e.path.contains("\\")
+        let bomb_bad = comp > 0 && e.uncompressed_size > comp * 100 && e.uncompressed_size > 1048576
+        if path_bad || bomb_bad { hazards += 1 }
+        let flag = if path_bad { " [HAZARD: ZIP-SLIP PATH]" } else if bomb_bad { " [HAZARD: HIGH RATIO]" } else { "" }
+        out.push_str("  ${e.path}  (${comp} -> ${e.uncompressed_size} B, crc=${u32_to_hex8(e.crc32)})$flag\n")
+    }
+    out.push_str("\nTotal: ${entries.len} entries · $total_comp compressed -> $total_uncomp uncompressed bytes · $hazards security hazard(s)\n")
+    let text = bytes_to_str(out)
+    text_out(move text, "ZIP: ${entries.len} entries · $hazards security hazard(s)")
+}
+
+pub fn zip_extract_tool(input: [u8], arg: str) -> ToolOutput fails { ToolError } {
+    let arch = zip.Archive.from_bytes(input) catch {
+        e => fail ToolError { message: "Invalid ZIP archive: ${std.text.show(e)}" }
+    }
+    let entries = arch.entries()
+    if entries.len == 0 {
+        fail ToolError { message: "ZIP archive is empty" }
+    }
+    let target = arg.trim()
+    let idx: u64 = if target.is_empty() {
+        0
+    } else {
+        arch.find(target) ?? fail ToolError { message: "Entry '$target' not found in ZIP archive" }
+    }
+    let name = entries[idx].path.clone()
+    let data = arch.bytes_at(idx, zip.Options {}) catch {
+        e => fail ToolError { message: "Failed to extract '$name': ${std.text.show(e)}" }
+    }
+    let n = data.len()
+    let as_text = std.text.from_utf8_slice(data.view_of()) catch {
+        std.Malformed { .. } => {
+            return binary_out(move data, "application/octet-stream", "bin", "Extracted binary entry '$name' ($n bytes)")
+        }
+    }
+    text_out(move as_text, "Extracted '$name' ($n bytes)")
+}
+
+pub fn tar_inspect_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let r = tar.Reader.new()
+    r.push(input)
+    r.finish()
+    let out = std.bytes.Bytes.new()
+    out.push_str("TAR Archive Inspection (${input.len} bytes)\n")
+    out.push_str("========================================\n")
+    let count: u64 = 0
+    let total_bytes: u64 = 0
+    while true {
+        let step = r.next() catch {
+            e => fail ToolError { message: "Invalid TAR archive: ${std.text.show(e)}" }
+        }
+        match step {
+            tar.Step.Entry { header } => {
+                count += 1
+                total_bytes += header.size
+                let bad = header.path.contains("..") || header.path.starts_with("/")
+                let warn = if bad { " [HAZARD: PATH TRAVERSAL]" } else { "" }
+                out.push_str("  #$count  ${header.path}  (${header.size} B, ${std.text.show(header.kind)})$warn\n")
+            }
+            tar.Step.Data { .. } => {}
+            tar.Step.EntryEnd => {}
+            tar.Step.End => break
+            tar.Step.NeedMore => break
+        }
+    }
+    out.push_str("\nTotal: $count entry(ies), $total_bytes payload bytes\n")
+    let text = bytes_to_str(out)
+    text_out(move text, "TAR: $count entries ($total_bytes B)")
+}
+
+pub fn gzip_compress_tool(input: [u8]) -> ToolOutput {
+    let gz = std.compress.gzip.compress(input)
+    let report = "Gzip compressed: ${input.len} -> ${gz.len()} bytes"
+    binary_out(move gz, "application/gzip", "gz", move report)
+}
+
+pub fn gzip_decompress_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let raw = std.compress.gzip.decompress(input, 33554432) catch {
+        e => fail ToolError { message: "Gzip decompress failed: ${std.text.show(e)}" }
+    }
+    let n = raw.len()
+    let as_text = std.text.from_utf8_slice(raw.view_of()) catch {
+        std.Malformed { .. } => return binary_out(move raw, "application/octet-stream", "bin", "Gzip decompressed ${input.len} -> $n binary bytes")
+    }
+    text_out(move as_text, "Gzip decompressed ${input.len} -> $n UTF-8 bytes")
+}
+
+pub fn zstd_compress_tool(input: [u8]) -> ToolOutput {
+    let zs = std.compress.zstd.compress(input)
+    let report = "Zstd compressed: ${input.len} -> ${zs.len()} bytes"
+    binary_out(move zs, "application/zstd", "zst", move report)
+}
+
+pub fn zstd_decompress_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let raw = std.compress.zstd.decompress(input, 33554432) catch {
+        e => fail ToolError { message: "Zstd decompress failed: ${std.text.show(e)}" }
+    }
+    let n = raw.len()
+    let as_text = std.text.from_utf8_slice(raw.view_of()) catch {
+        std.Malformed { .. } => return binary_out(move raw, "application/octet-stream", "bin", "Zstd decompressed ${input.len} -> $n binary bytes")
+    }
+    text_out(move as_text, "Zstd decompressed ${input.len} -> $n UTF-8 bytes")
+}
+
+priv fn starts_bytes(b: [u8], pat: [u8]) -> bool {
+    if b.len < pat.len { return false }
+    for i in 0..pat.len {
+        if b[i] != pat[i] { return false }
+    }
+    true
+}
+
+pub fn file_magic_tool(input: [u8]) -> ToolOutput {
+    let detected = "Unknown / Plain Data"
+    let mime = "application/octet-stream"
+    if starts_bytes(input, [137, 80, 78, 71, 13, 10, 26, 10]) { detected = "PNG Image"; mime = "image/png" }
+    else if starts_bytes(input, [255, 216, 255]) { detected = "JPEG Image"; mime = "image/jpeg" }
+    else if starts_bytes(input, [71, 73, 70, 56]) { detected = "GIF Image"; mime = "image/gif" }
+    else if starts_bytes(input, [37, 80, 68, 70, 45]) { detected = "PDF Document"; mime = "application/pdf" }
+    else if starts_bytes(input, [80, 75, 3, 4]) { detected = "ZIP Archive / DOCX / XLSX / JAR"; mime = "application/zip" }
+    else if starts_bytes(input, [31, 139]) { detected = "Gzip Compressed Stream"; mime = "application/gzip" }
+    else if starts_bytes(input, [40, 181, 47, 253]) { detected = "Zstandard (zstd) Stream"; mime = "application/zstd" }
+    else if starts_bytes(input, [0, 97, 115, 109]) { detected = "WebAssembly Binary (.wasm)"; mime = "application/wasm" }
+    else if starts_bytes(input, [127, 69, 76, 70]) { detected = "ELF Executable / Shared Library"; mime = "application/x-elf" }
+    else if starts_bytes(input, [207, 250, 237, 254]) || starts_bytes(input, [206, 250, 237, 254]) || starts_bytes(input, [202, 254, 186, 190]) { detected = "Mach-O macOS Executable"; mime = "application/x-mach-binary" }
+    else if starts_bytes(input, [77, 90]) { detected = "PE / Windows Executable (MZ)"; mime = "application/vnd.microsoft.portable-executable" }
+    else if starts_bytes(input, [71, 71, 85, 70]) { detected = "GGUF AI Model Weights"; mime = "application/x-gguf" }
+    else if starts_bytes(input, [83, 81, 76, 105, 116, 101, 32, 102]) { detected = "SQLite 3 Database"; mime = "application/vnd.sqlite3" }
+    else if starts_bytes(input, [80, 65, 82, 49]) { detected = "Apache Parquet Columnar File"; mime = "application/vnd.apache.parquet" }
+    else if starts_bytes(input, [102, 76, 97, 67]) { detected = "FLAC Lossless Audio"; mime = "audio/flac" }
+    else if starts_bytes(input, [82, 73, 70, 70]) { detected = "RIFF Container (WebP / WAV / AVI)"; mime = "application/octet-stream" }
+    else if starts_bytes(input, [66, 77]) { detected = "BMP Bitmap Image"; mime = "image/bmp" }
+    else if (try std.text.from_utf8_slice(input)) is .Ok(_) { detected = "UTF-8 Text"; mime = "text/plain" }
+
+    // Byte distribution & unique byte count (indicator of compression/encryption)
+    let freq: Vec<u64> = Vec.filled(256, 0)
+    for i in 0..input.len {
+        let idx = input[i].to_u64()
+        freq[idx] = freq[idx] + 1
+    }
+    let unique_bytes: u64 = 0
+    for i in 0..256 {
+        if freq[i] > 0 { unique_bytes += 1 }
+    }
+    let head_len = if input.len < 16 { input.len } else { 16 }
+    let head_hex = std.enc.hex_str(input[0..head_len])
+    let sha = std.enc.hex_str(std.crypto.sha256(input))
+    let out = "Detected Type: $detected\nMIME Type:     $mime\nFile Size:     ${input.len} bytes\nUnique Bytes:  $unique_bytes / 256\nMagic Hex:     $head_hex\nSHA-256:       $sha"
+    text_out(move out, "$detected (${input.len} B)")
+}
+
+pub fn bin_inspect_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("Executable Binary Inspector (${input.len} bytes)\n")
+    out.push_str("==============================================\n")
+    if binfmt.parse_elf64(input) is .Some(elf) {
+        out.push_str("Format: ELF64\n")
+        out.push_str("Program Headers: ${elf.phdrs.len()}\n")
+        out.push_str("Section Headers: ${elf.shdrs.len()}\n")
+    } else if binfmt.parse_pe(input) is .Some(pe) {
+        let dlls = binfmt.imported_dlls(input, pe)
+        out.push_str("Format: Windows PE\n")
+        out.push_str("Imported DLLs (${dlls.len()}):\n")
+        for i in 0..dlls.len() {
+            out.push_str("  - ${dlls[i]}\n")
+        }
+    } else if starts_bytes(input, [207, 250, 237, 254]) || starts_bytes(input, [202, 254, 186, 190]) {
+        out.push_str("Format: Apple Mach-O 64-bit\n")
+        if binfmt.thin_macho(input) is .Ok(_) {
+            out.push_str("Valid Mach-O 64-bit container\n")
+        }
+    } else if starts_bytes(input, [0, 97, 115, 109]) {
+        out.push_str("Format: WebAssembly Binary Module (0x00 0x61 0x73 0x6d)\n")
+    } else {
+        fail ToolError { message: "Not a recognized ELF64, PE, Mach-O, or WebAssembly binary" }
+    }
+    let strs = binfmt.find_ascii_strings(input, 8)
+    out.push_str("ASCII Strings (len >= 8): ${strs.len()} found\n")
+    let text = bytes_to_str(out)
+    text_out(move text, "Inspected executable binary (${input.len} B)")
+}
+
+pub fn bin_strings_tool(input: [u8], arg: str) -> ToolOutput {
+    let min_len = parse_u64_or(arg.trim(), 5)
+    let eff = if min_len < 2 { 2 } else { min_len }
+    let found = binfmt.find_ascii_strings(input, eff)
+    let out = std.bytes.Bytes.new()
+    let max_show = if found.len() > 500 { 500 } else { found.len() }
+    for i in 0..max_show {
+        let f = found[i]
+        out.push_str("${u32_to_hex8(f.offset.to_u32())}: ${f.text}\n")
+    }
+    if found.len() > max_show {
+        out.push_str("... (${found.len() - max_show} more strings truncated) ...\n")
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Extracted ${found.len()} ASCII string(s) (min len $eff)")
+}
+
+pub fn gguf_inspect_tool(input: [u8]) -> ToolOutput fails { ToolError } {
+    let info = gguf.inspect(input, input.len)
+    if !info.is_ok() {
+        fail ToolError { message: "Not a valid GGUF model header (status: ${std.text.show(info.status)})" }
+    }
+    let arch_str = if info.arch is .Some(sp) {
+        std.text.from_utf8_slice(input[sp.offset..sp.offset + sp.len]) catch { std.Malformed { .. } => "unknown" }
+    } else { "unknown" }
+    let name_str = if info.name is .Some(sp) {
+        std.text.from_utf8_slice(input[sp.offset..sp.offset + sp.len]) catch { std.Malformed { .. } => "(unnamed)" }
+    } else { "(unnamed)" }
+    let out = "GGUF LLM Model Inspection\n=========================\nVersion:      v${info.version}\nName:         $name_str\nArchitecture: $arch_str\nTensors:      ${info.tensor_count}\nKV Entries:   ${info.kv_count} (parsed ${info.kv_parsed})\nAlignment:    ${info.alignment} bytes\nHeader End:   ${info.header_end}\nData Offset:  ${info.data_offset}"
+    text_out(move out, "GGUF v${info.version} · arch=$arch_str · ${info.tensor_count} tensors")
+}

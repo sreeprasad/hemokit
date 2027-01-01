@@ -1,0 +1,17 @@
+# Built native binaries (attach to GitHub Releases instead of committing)
+bin/
+
+# Blood compiler local store & cache
+.blood/
+*.blood-cache
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.tmp
+
+# Keep web/hemokit.wasm committed so Cloudflare Pages deploys web/ with zero build step
+!web/hemokit.wasm

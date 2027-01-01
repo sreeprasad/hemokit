@@ -1,0 +1,9 @@
+Package {
+    name: "hemokit_cli"
+    version: "0.1.0"
+    entry: "hemokit_cli.main"
+    caps: [.Fs, .Stdio, .Env]
+    deps: [
+        Dep { name: "hemokit_core", source: .Path { path: "../core" }, caps: [] }
+    ]
+}

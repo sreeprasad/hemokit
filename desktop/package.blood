@@ -1,0 +1,10 @@
+Package {
+    name: "hemokit_desktop"
+    version: "0.1.0"
+    entry: "hemokit_desktop.main"
+    deps: [
+        Dep { name: "hemokit_core", source: .Path { path: "../core" }, caps: [] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

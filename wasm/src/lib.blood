@@ -1,0 +1,81 @@
+namespace hemokit_wasm
+
+priv fn write_u32_le(mut out: [u8], at: u64, v: u32) {
+    out[at] = (v & 255).to_u8()
+    out[at + 1] = ((v >> 8) & 255).to_u8()
+    out[at + 2] = ((v >> 16) & 255).to_u8()
+    out[at + 3] = ((v >> 24) & 255).to_u8()
+}
+
+priv fn pack_envelope(status: u8, meta: [u8], payload: [u8], mut out: [u8]) -> u32 {
+    let total = 9 + meta.len + payload.len
+    if out.len < total {
+        return total.to_u32()
+    }
+    out[0] = status
+    write_u32_le(mut out, 1, meta.len.to_u32())
+    write_u32_le(mut out, 5, payload.len.to_u32())
+    for i in 0..meta.len {
+        out[9 + i] = meta[i]
+    }
+    let off = 9 + meta.len
+    for j in 0..payload.len {
+        out[off + j] = payload[j]
+    }
+    total.to_u32()
+}
+
+@export("hemokit_list_tools")
+pub fn hemokit_list_tools(mut out: [u8]) -> u32 {
+    let j = hemokit_core.list_tools_json()
+    let raw = std.bytes.of_str(j)
+    if out.len >= raw.len() {
+        for i in 0..raw.len() {
+            out[i] = raw[i]
+        }
+    }
+    raw.len().to_u32()
+}
+
+@export("hemokit_run")
+pub fn hemokit_run(tool: [u8], input: [u8], arg: [u8], mut out: [u8]) -> u32 {
+    let tool_str = std.text.from_utf8_slice(tool) catch {
+        std.Malformed { .. } => {
+            let err = std.bytes.of_str("Invalid UTF-8 tool id")
+            let empty: Vec<u8> = []
+            return pack_envelope(2, err.view_of(), empty.view_of(), mut out)
+        }
+    }
+    let arg_str = std.text.from_utf8_slice(arg) catch {
+        std.Malformed { .. } => {
+            let err = std.bytes.of_str("Invalid UTF-8 option argument")
+            let empty: Vec<u8> = []
+            return pack_envelope(2, err.view_of(), empty.view_of(), mut out)
+        }
+    }
+
+    let res = hemokit_core.run_tool_bytes(tool_str, input, arg_str) catch {
+        hemokit_core.ToolError { message } => {
+            let err = std.bytes.of_str(message)
+            let empty: Vec<u8> = []
+            return pack_envelope(2, err.view_of(), empty.view_of(), mut out)
+        }
+    }
+
+    let meta_b = std.bytes.Bytes.new()
+    meta_b.push_str("{\"report\":")
+    hemokit_core.push_json_str(mut meta_b, res.report)
+    meta_b.push_str(",\"mime\":")
+    hemokit_core.push_json_str(mut meta_b, res.mime)
+    meta_b.push_str(",\"ext\":")
+    hemokit_core.push_json_str(mut meta_b, res.ext)
+    meta_b.push_str("}")
+    let meta_vec = std.bytes.Bytes.into_vec(move meta_b)
+
+    if res.is_binary {
+        pack_envelope(1, meta_vec.view_of(), res.bytes.view_of(), mut out)
+    } else {
+        let payload = std.bytes.of_str(res.text)
+        pack_envelope(0, meta_vec.view_of(), payload.view_of(), mut out)
+    }
+}

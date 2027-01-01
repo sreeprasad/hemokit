@@ -1,0 +1,516 @@
+namespace hemokit_core
+
+pub struct ToolError {
+    pub message: str
+}
+
+pub struct ToolMeta {
+    pub id: str
+    pub name: str
+    pub category: str
+    pub description: str
+    pub is_binary: bool
+    pub is_multi: bool
+    pub arg_label: str
+    pub arg_placeholder: str
+    pub sample_input: str
+    pub sample_arg: str
+}
+
+pub struct ToolOutput {
+    pub text: str
+    pub bytes: Vec<u8>
+    pub is_binary: bool
+    pub mime: str
+    pub ext: str
+    pub report: str
+}
+
+pub fn text_out(move text: str, move report: str = "") -> ToolOutput {
+    ToolOutput {
+        text: move text,
+        bytes: [],
+        is_binary: false,
+        mime: "text/plain",
+        ext: "txt",
+        report: move report,
+    }
+}
+
+pub fn binary_out(move bytes: Vec<u8>, move mime: str, move ext: str, move report: str) -> ToolOutput {
+    ToolOutput {
+        text: "",
+        bytes: move bytes,
+        is_binary: true,
+        mime: move mime,
+        ext: move ext,
+        report: move report,
+    }
+}
+
+pub fn bytes_to_str(b: std.bytes.Bytes) -> str {
+    b.to_str() catch {
+        std.Malformed { at } => "[utf8-error:$at]"
+    }
+}
+
+pub fn parse_u64_or(s: str, fallback: u64) -> u64 {
+    std.num.parse_u64(s) catch {
+        std.Malformed { .. } => fallback
+        std.Overflow { .. } => fallback
+    }
+}
+
+pub fn parse_f64_or(s: str, fallback: f64) -> f64 {
+    std.num.parse_f64(s) catch {
+        std.Malformed { .. } => fallback
+    }
+}
+
+pub fn version() -> str {
+    "0.3.0"
+}
+
+priv fn add_t(
+    mut list: Vec<ToolMeta>,
+    move id: str,
+    move name: str,
+    move cat: str,
+    move desc: str,
+    bin: bool = false,
+    move arg_lbl: str = "",
+    move arg_ph: str = "",
+    move s_in: str = "",
+    move s_arg: str = "",
+    multi: bool = false,
+) {
+    list.push(ToolMeta {
+        id: move id,
+        name: move name,
+        category: move cat,
+        description: move desc,
+        is_binary: bin,
+        is_multi: multi,
+        arg_label: move arg_lbl,
+        arg_placeholder: move arg_ph,
+        sample_input: move s_in,
+        sample_arg: move s_arg,
+    })
+}
+
+pub fn list_tools() -> Vec<ToolMeta> {
+    let t: Vec<ToolMeta> = []
+
+    // 1. PDF (4)
+    add_t(mut t, "pdf-merge", "PDF Merger (Multi-File)", "PDF", "Combine 2 or more PDFs in your chosen order into one single PDF locally", true, "", "", "", "", true)
+    add_t(mut t, "pdf-inspect", "PDF Forensic Inspector", "PDF", "Inspect PDF page count, metadata, bookmarks & scan for active JS/Launch actions", true)
+    add_t(mut t, "pdf-extract-text", "PDF Text Extractor", "PDF", "Extract all readable text from any PDF locally in caps: [] Blood", true)
+    add_t(mut t, "pdf-split", "PDF Page Splitter", "PDF", "Extract specific pages or ranges (e.g. 1-3,5) into a new PDF file", true, "Page spec", "1-3,5", "", "1")
+
+    // 2. Images (16)
+    add_t(mut t, "img-inspect", "Image Probe & Info", "Images", "Inspect PNG, JPEG, GIF, WebP, BMP, QOI, PPM, TGA & TIFF dimensions and alpha", true)
+    add_t(mut t, "img-resize", "Image Resizer", "Images", "Resize any decoded image by WxH (800x600), width (512), or scale (50%)", true, "Target size", "800x600 or 50%", "", "50%")
+    add_t(mut t, "img-crop", "Image Cropper", "Images", "Crop an image to an exact pixel rectangle (x,y,w,h)", true, "Crop rect (x,y,w,h)", "0,0,256,256", "", "0,0,256,256")
+    add_t(mut t, "img-to-png", "Convert Image to PNG", "Images", "Convert JPEG, GIF, WebP, BMP, QOI, or TIFF to lossless PNG", true)
+    add_t(mut t, "img-to-jpeg", "Convert Image to JPEG", "Images", "Convert PNG, BMP, GIF, or WebP to JPEG with configurable quality (1-100)", true, "Quality (1-100)", "85", "", "85")
+    add_t(mut t, "img-to-bmp", "Convert Image to BMP", "Images", "Convert any supported image to uncompressed BMP", true)
+    add_t(mut t, "img-to-gif", "Convert Image to GIF", "Images", "Convert any supported image to GIF", true)
+    add_t(mut t, "img-grayscale", "Image Grayscale", "Images", "Convert an image to luminance grayscale PNG", true)
+    add_t(mut t, "img-invert", "Image Invert Colors", "Images", "Invert RGB pixel channels to a negative image", true)
+    add_t(mut t, "img-flip-h", "Image Flip Horizontal", "Images", "Mirror an image horizontally (left-to-right)", true)
+    add_t(mut t, "img-flip-v", "Image Flip Vertical", "Images", "Flip an image vertically (top-to-bottom)", true)
+    add_t(mut t, "img-rotate-90", "Image Rotate 90° CW", "Images", "Rotate an image 90 degrees clockwise", true)
+    add_t(mut t, "img-rotate-180", "Image Rotate 180°", "Images", "Rotate an image 180 degrees", true)
+    add_t(mut t, "img-palette", "Image Color Palette", "Images", "Extract the top 8 dominant hex/RGB colors from any image", true)
+    add_t(mut t, "svg-to-png", "SVG to PNG Rasterizer", "Images", "Rasterize any SVG directly to PNG pixels on CPU inside caps: [] Blood", false, "Output size (WxH)", "512x512", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\"><rect width=\"128\" height=\"128\" rx=\"24\" fill=\"#0d0f14\"/><circle cx=\"64\" cy=\"64\" r=\"40\" fill=\"#f43f5e\"/></svg>", "256x256")
+    add_t(mut t, "png-scrub", "PNG Metadata Scrubber", "Images", "Binary CDR: strip EXIF, tEXt/iTXt, timestamps & trailing polyglot bytes from PNG", true)
+
+    // 3. Privacy & Security (11)
+    add_t(mut t, "batch-scrub-zip", "Batch Photo EXIF Scrubber -> ZIP", "Privacy", "Drop multiple PNG/JPEG photos, scrub EXIF/GPS/metadata from all & download one clean ZIP", true, "", "", "", "", true)
+    add_t(mut t, "png-inspect", "PNG Forensic Inspector", "Privacy", "Inspect every PNG chunk, dimensions, hidden metadata & trailing bytes", true)
+    add_t(mut t, "jpeg-scrub", "JPEG EXIF & GPS Scrubber", "Privacy", "Binary CDR: strip EXIF, GPS, XMP, IPTC & comments from JPEG without re-encoding", true)
+    add_t(mut t, "jpeg-inspect", "JPEG Forensic Inspector", "Privacy", "List JPEG segments and flag EXIF, GPS, XMP, Photoshop IPTC & comments", true)
+    add_t(mut t, "svg-sanitize", "SVG XSS & SSRF Disarmer", "Privacy", "Strip <script>, <foreignObject>, on* handlers, javascript: URIs & external refs", false, "", "", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" onload=\"alert(1)\"><script>evil()</script><circle cx=\"32\" cy=\"32\" r=\"24\" fill=\"#e11d48\" onclick=\"steal()\"/></svg>")
+    add_t(mut t, "pii-redact", "PII & Secret Redactor", "Privacy", "Redact API keys, JWTs, emails, IPv4 addresses, phone & card numbers from logs", false, "Replacement tag", "[REDACTED]", "User alice@example.com from 192.168.10.45\nOPENAI=sk-proj-abc1234567890XYZ987654\nAWS=AKIAIOSFODNN7EXAMPLE\nPhone: 415-555-0199")
+    add_t(mut t, "password-strength", "Password Entropy Checker", "Privacy", "Estimate password entropy bits, charset pool & brute-force resistance offline", false, "", "", "Tr0ub4dor&3!Blood-2027")
+    add_t(mut t, "sri-hash", "SRI Integrity Hasher", "Privacy", "Generate Subresource Integrity sha256/sha512 attributes for <script> & <link>", false, "", "", "console.log('HemoKit verified');")
+    add_t(mut t, "csp-builder", "CSP Header Builder", "Privacy", "Generate hardened Content-Security-Policy headers (strict | spa | api)", false, "Preset (strict | spa | api)", "strict", "https://cdn.example.com", "strict")
+    add_t(mut t, "pem-inspect", "PEM Block & Fingerprint", "Privacy", "Inspect PEM certificate/key blocks, DER sizes & SHA-256 fingerprints", false, "", "", "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=\n-----END PUBLIC KEY-----")
+    add_t(mut t, "caesar-rot13", "ROT13 / Caesar Cipher", "Privacy", "Shift ASCII letters by 13 (ROT13) or any custom shift 0..25", false, "Shift (default 13)", "13", "Uryyb Oybbq!", "13")
+
+    // 4. Files & Archives (12)
+    add_t(mut t, "zip-create", "Create ZIP Archive (Multi-File)", "Files", "Drop any set of files and compress them into a standard .zip archive in RAM", true, "", "", "", "", true)
+    add_t(mut t, "zip-inspect", "ZIP Security Inspector", "Files", "List ZIP entries, compression ratios, CRCs & flag ZIP-slip / zip-bomb hazards", true)
+    add_t(mut t, "zip-extract", "ZIP Entry Extractor", "Files", "Extract any named file (or first entry) from a ZIP archive locally", true, "Entry path (blank = first)", "README.md")
+    add_t(mut t, "tar-inspect", "TAR Archive Inspector", "Files", "Inspect USTAR/PAX/GNU TAR archive entries and flag path traversal hazards", true)
+    add_t(mut t, "gzip-compress", "Gzip Compressor", "Files", "Compress text or binary files into standard .gz format", true)
+    add_t(mut t, "gzip-decompress", "Gzip Decompressor", "Files", "Decompress .gz archives back to text or raw bytes", true)
+    add_t(mut t, "zstd-compress", "Zstandard (zstd) Compress", "Files", "Compress any text or binary file into a .zst stream", true)
+    add_t(mut t, "zstd-decompress", "Zstandard (zstd) Decompress", "Files", "Decompress .zst streams back to text or raw bytes", true)
+    add_t(mut t, "file-magic", "File Magic & Entropy", "Files", "Identify 20+ file signatures (PNG/PDF/WASM/ELF/Mach-O/GGUF/SQLite), MIME & SHA-256", true)
+    add_t(mut t, "bin-inspect", "ELF / Mach-O / PE Inspector", "Files", "Inspect native executable binary headers, PE imported DLLs & string counts", true)
+    add_t(mut t, "bin-strings", "Binary Strings Extractor", "Files", "Extract printable ASCII strings with offsets from any binary file", true, "Min length", "5", "HemoKit binary strings scanner", "5")
+    add_t(mut t, "gguf-inspect", "GGUF AI Model Inspector", "Files", "Inspect local LLM .gguf model headers, architecture, KV count & tensor count", true)
+
+    // 5. Data & Formats (18)
+    add_t(mut t, "json-format", "JSON Formatter", "Data", "Validate and pretty-print JSON with custom indentation", false, "Indent spaces", "2", "{\"app\":\"HemoKit\",\"caps\":[],\"tools\":114,\"targets\":[\"web\",\"pwa\",\"cli\",\"desktop\"]}", "2")
+    add_t(mut t, "json-minify", "JSON Minifier", "Data", "Compact JSON and report exact byte savings", false, "", "", "{\n  \"name\": \"HemoKit\",\n  \"zero_caps\": true\n}")
+    add_t(mut t, "json-keys", "JSON Path Extractor", "Data", "Flatten any JSON document into dot/index key paths and value types", false, "", "", "{\"user\":{\"id\":42,\"roles\":[\"admin\",\"dev\"]},\"active\":true}")
+    add_t(mut t, "json-escape", "JSON String Escape", "Data", "Escape multi-line text into a valid JSON string literal", false, "", "", "Line 1\n\"quoted\" \\ path")
+    add_t(mut t, "json-unescape", "JSON String Unescape", "Data", "Unescape a JSON string literal back to raw text", false, "", "", "\"Line 1\\n\\\"quoted\\\" \\\\ path\"")
+    add_t(mut t, "yaml-format", "YAML Validator & Formatter", "Data", "Parse, validate, and format YAML 1.2.2 documents", false, "", "", "app: HemoKit\nversion: 0.2.0\ntargets:\n  - web\n  - pwa\n  - cli\n  - desktop")
+    add_t(mut t, "toml-format", "TOML Validator & Formatter", "Data", "Parse, validate, and cleanly format TOML config files", false, "", "", "[package]\nname = \"hemokit\"\nversion = \"0.2.0\"\n[caps]\nnetwork = false")
+    add_t(mut t, "toml-to-json", "TOML to JSON", "Data", "Convert TOML configuration into pretty-printed JSON", false, "", "", "[package]\nname = \"hemokit\"\ntags = [\"blood\", \"wasm\", \"offline\"]")
+    add_t(mut t, "xml-format", "XML Formatter", "Data", "Validate and pretty-print XML 1.0 documents with 2-space indentation", false, "", "", "<kit name=\"HemoKit\"><tool id=\"1\">PDF</tool><tool id=\"2\">Image</tool></kit>")
+    add_t(mut t, "xml-minify", "XML Minifier", "Data", "Strip whitespace and comments from XML 1.0 documents", false, "", "", "<kit>\n  <!-- comment -->\n  <tool>HemoKit</tool>\n</kit>")
+    add_t(mut t, "csv-to-json", "CSV to JSON", "Data", "Convert RFC-4180 CSV with quoted fields into formatted JSON", false, "Delimiter", ",", "name,lang,caps\nHemoKit,Blood,0\nJellykit,JS,browser", ",")
+    add_t(mut t, "json-to-csv", "JSON to CSV", "Data", "Convert a JSON array of objects into RFC-4180 CSV", false, "", "", "[{\"tool\":\"pdf-split\",\"caps\":0},{\"tool\":\"qr-svg\",\"caps\":0}]")
+    add_t(mut t, "cbor-decode", "CBOR Decoder (Hex/Bin)", "Data", "Decode RFC 8949 CBOR binary or hex bytes into pretty JSON", false, "", "", "a2636170706748656d6f4b6974646361707380")
+    add_t(mut t, "msgpack-decode", "MessagePack Decoder", "Data", "Decode MessagePack binary or hex bytes into pretty JSON", false, "", "", "82a3617070a748656d6f4b6974a46361707390")
+    add_t(mut t, "env-to-json", ".env to JSON", "Data", "Parse dotenv (.env) files with comments/export into clean JSON", false, "", "", "# App Config\nPORT=8088\nAPP_NAME=\"HemoKit\"\nexport ZERO_CAPS=true")
+    add_t(mut t, "query-to-json", "Query String to JSON", "Data", "Parse URL query strings (?a=1&b=hello%20world) into JSON", false, "", "", "?tool=hemokit&caps=0&mode=offline%20pwa")
+    add_t(mut t, "url-parse", "URL Inspector", "Data", "Parse URL scheme, host, port, path, fragment, and decoded query params", false, "", "", "https://hemokit.local:8443/tools/scrub?mode=strict&tag=zero%20caps#report")
+    add_t(mut t, "html-escape", "HTML Escape", "Data", "Escape HTML special characters (& < > \" ') safely", false, "", "", "<div class=\"card\">5 < 10 & 'safe'</div>")
+    add_t(mut t, "html-unescape", "HTML Unescape", "Data", "Decode HTML entities back to plain text", false, "", "", "&lt;div class=&quot;card&quot;&gt;5 &lt; 10 &amp; &#39;safe&#39;&lt;/div&gt;")
+
+    // 6. Crypto & Encoding (13)
+    add_t(mut t, "batch-hash", "Batch File SHA-256 Manifest", "Crypto", "Drop multiple files to generate a sha256sum-compatible checksum manifest", true, "", "", "", "", true)
+    add_t(mut t, "hash-digest", "Multi-Hash & Checksum", "Crypto", "Compute SHA-256, SHA-512, FNV-1a 64-bit, and CRC-32 for any text or file", false, "", "", "HemoKit zero-capability Blood engine")
+    add_t(mut t, "hmac-sha256", "HMAC-SHA256 Signer", "Crypto", "Compute HMAC-SHA256 digest in hex and Base64 using a secret key", false, "Secret key", "my-secret-key", "payload-to-authenticate", "super-secret-key")
+    add_t(mut t, "jwt-decode", "JWT Inspector", "Crypto", "Decode JWT header, payload, and signature locally with zero network risk", false, "", "", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyXzQyIiwibmFtZSI6IkJsb29kIERldiIsImNhcHMiOltdLCJpYXQiOjE3Njc2MDAwMDB9.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+    add_t(mut t, "base64-encode", "Base64 Encode", "Crypto", "Encode text or binary files to Standard or URL-safe Base64", false, "Mode (standard | url | nopad)", "standard", "Blood in, Blood out!", "standard")
+    add_t(mut t, "base64-decode", "Base64 Decode", "Crypto", "Decode Standard or URL-safe Base64 back to UTF-8 text or hex", false, "Mode (standard | url)", "standard", "Qmxvb2QgaW4sIEJsb29kIG91dCE=", "standard")
+    add_t(mut t, "base32-encode", "Base32 Encode", "Crypto", "Encode bytes to RFC 4648 Base32 (great for TOTP secrets)", false, "", "", "HemoKit")
+    add_t(mut t, "base32-decode", "Base32 Decode", "Crypto", "Decode RFC 4648 Base32 back to text", false, "", "", "JBWWM33LNF2A====")
+    add_t(mut t, "hex-encode", "Hex Encode", "Crypto", "Convert text or binary bytes to lowercase hexadecimal", false, "", "", "Blood 0.0.30")
+    add_t(mut t, "hex-decode", "Hex Decode", "Crypto", "Decode hexadecimal bytes (whitespace ignored) back to text", false, "", "", "426c6f6f6420302e302e3330")
+    add_t(mut t, "hexdump", "Canonical Hexdump", "Crypto", "Inspect raw bytes in 16-byte offset + hex + ASCII format", false, "Max bytes", "2048", "HemoKit canonical hex dump — inspect binary files locally!", "2048")
+    add_t(mut t, "url-encode", "URL Encode", "Crypto", "Percent-encode a URL component (RFC 3986)", false, "", "", "hello world & caps=[] 100% offline!")
+    add_t(mut t, "url-decode", "URL Decode", "Crypto", "Decode percent-encoded URL strings", false, "", "", "hello%20world%20%26%20caps%3D%5B%5D%20100%25%20offline%21")
+
+    // 7. Developer (16)
+    add_t(mut t, "regex-test", "Regex Tester", "Developer", "Test regular expressions with match counts, byte spans & matched substrings", false, "Regex pattern", "[a-z]+@[a-z]+\\.[a-z]+", "Contact alice@blood.org or bob@hemokit.dev for v0.2.0!", "[a-z]+@[a-z]+\\.[a-z]+")
+    add_t(mut t, "regex-extract", "Regex Match Extractor", "Developer", "Extract every regex match into a clean newline-separated list", false, "Regex pattern", "\\d+", "Order #1042 shipped 3 items for $$299 on 2027-01-01", "\\d+")
+    add_t(mut t, "regex-replace", "Regex Find & Replace", "Developer", "Replace regex matches using 'pattern => replacement'", false, "pattern => replacement", "\\d+ => [NUM]", "Port 8088 ran 36 tools in 0.2 ms", "\\d+ => #")
+    add_t(mut t, "mermaid-to-svg", "Mermaid Diagram to SVG", "Developer", "Render Mermaid flowcharts, sequence, class, state & pie diagrams to crisp SVG", false, "Theme (dark | light)", "dark", "flowchart LR\n  Core[\"Blood Core (caps: [])\"] --> WASM[\"0-Import WASM\"]\n  Core --> CLI[\"Native CLI\"]\n  Core --> App[\"Desktop GPU App\"]\n  WASM --> PWA[\"Offline PWA\"]", "dark")
+    add_t(mut t, "mermaid-to-text", "Mermaid to Terminal Art", "Developer", "Render Mermaid diagrams to clean Unicode box-drawing ASCII art", false, "", "", "flowchart LR\n  A[Blood] --> B[WASM]\n  A --> C[CLI]\n  A --> D[Desktop]")
+    add_t(mut t, "semver-check", "SemVer & Range Checker", "Developer", "Parse Semantic Versions, show bump previews & evaluate version ranges", false, "Range requirement", "^1.2.0", "1.4.2-beta.1", "^1.2.0")
+    add_t(mut t, "semver-sort", "SemVer Version Sorter", "Developer", "Sort a newline-separated list of SemVer strings in precedence order", false, "", "", "2.0.0\n0.0.30\n1.0.0-alpha.1\n1.0.0\n0.0.28\n1.2.0")
+    add_t(mut t, "ansi-strip", "ANSI Escape Stripper", "Developer", "Strip terminal color/CSI/OSC escape codes from CI logs", false, "", "", "\u{1b}[32mPASS\u{1b}[0m: \u{1b}[1m10 tests\u{1b}[0m in 12ms")
+    add_t(mut t, "sql-format", "SQL Query Formatter", "Developer", "Uppercase SQL keywords and format clauses cleanly onto separate lines", false, "", "", "select id, name, email from users where active = true and role = 'admin' order by created_at desc limit 25")
+    add_t(mut t, "curl-to-fetch", "cURL to JS fetch()", "Developer", "Convert a curl command with headers and JSON body into JavaScript fetch()", false, "", "", "curl -X POST https://api.example.com/v1/items -H \"Authorization: Bearer tok\" -H \"Content-Type: application/json\" -d '{\"name\":\"hemokit\"}'")
+    add_t(mut t, "http-status", "HTTP Status Lookup", "Developer", "Look up any HTTP status code (100-599) or search by keyword", false, "", "", "429")
+    add_t(mut t, "mime-lookup", "MIME Type Lookup", "Developer", "Resolve MIME types from filenames or extensions (one per line)", false, "", "", "app.wasm\nphoto.png\nreport.pdf\nstyle.css\ndata.json")
+    add_t(mut t, "unicode-inspect", "Unicode Codepoint Inspector", "Developer", "Inspect U+XXXX scalars, UTF-8 hex bytes & display width for any text", false, "", "", "Blood 🩸 caps:[]")
+    add_t(mut t, "chmod-calc", "Chmod Calculator", "Developer", "Convert between Unix octal (755) and symbolic (rwxr-xr-x) permissions", false, "", "", "755")
+    add_t(mut t, "cidr-calc", "IPv4 CIDR Calculator", "Developer", "Calculate network, broadcast, netmask, wildcard, usable range & host count", false, "", "", "192.168.1.42/24")
+    add_t(mut t, "cron-explain", "Cron Expression Explainer", "Developer", "Explain 5-field cron schedules in plain English and validate field bounds", false, "", "", "*/15 9-17 * * 1-5")
+
+    // 8. Text & Writing (8)
+    add_t(mut t, "text-stats", "Text Statistics", "Text", "Count bytes, chars, words, lines, unique words, reading time & top terms", false, "", "", "Blood compiles fast native binaries and zero-import WebAssembly.\nZero capabilities means zero surprises. Fast, safe, and local.")
+    add_t(mut t, "case-convert", "Case Converter", "Text", "Convert text to camelCase, PascalCase, snake_case, SCREAMING_SNAKE, kebab & Title", false, "Style (all|camel|pascal|snake|screaming|kebab|title)", "all", "zero capability blood wasm toolbox", "all")
+    add_t(mut t, "lines-clean", "Line Sorter & Deduper", "Text", "Sort, deduplicate, trim, reverse, or number lines cleanly", false, "Mode (sort-dedupe|sort|dedupe|reverse|trim|number)", "sort-dedupe", "wasm\ncli\ndesktop\ncli\npwa\nwasm\n  offline  ", "sort-dedupe")
+    add_t(mut t, "text-diff", "Line Diff", "Text", "Compare two blocks of text line-by-line (put second text in Option or after ---DIFF---)", false, "Right / modified text", "Modified text...", "line one\nold setting = false\nshared line\nremoved line", "line one\nnew setting = true\nshared line\nadded line")
+    add_t(mut t, "md-to-html", "Markdown (GFM) to HTML", "Text", "Convert full GitHub-Flavored Markdown (tables, tasks, code, lists) to HTML", false, "", "", "# HemoKit\n\nRun **110+ tools** with `caps: []` in *Blood*.\n\n- [x] Zero-import WASM\n- [x] Offline PWA\n- [x] Native CLI & Desktop")
+    add_t(mut t, "text-wrap", "Word Wrap", "Text", "Wrap long paragraphs cleanly to a maximum column width", false, "Max columns", "50", "HemoKit compiles over one hundred developer, data, crypto, PDF, image, and privacy tools from one zero-capability Blood codebase.", "50")
+    add_t(mut t, "line-prefix-suffix", "Line Prefix & Suffix", "Text", "Wrap every line with a prefix and suffix (format: 'prefix|suffix')", false, "prefix|suffix", "'|',", "apple\nbanana\ncherry", "'|',")
+    add_t(mut t, "extract-entities", "Extract URLs, Emails & IPs", "Text", "Pull all unique URLs, email addresses, and IPv4s out of raw text or logs", false, "", "", "Visit https://blood-lang.org or email team@hemokit.dev from 10.0.4.12")
+
+    // 9. Design (6)
+    add_t(mut t, "color-convert", "Color & WCAG Contrast", "Design", "Convert #HEX or rgb(r,g,b) to HEX, RGB, HSL + WCAG AA/AAA contrast ratios", false, "Compare color (optional)", "#0b0d12", "#e11d48", "#0b0d12")
+    add_t(mut t, "color-palette", "Color Scale 50-950 Generator", "Design", "Generate a Tailwind-style 11-stop tint/shade ramp & CSS variables from any #HEX", false, "", "", "#e11d48")
+    add_t(mut t, "css-gradient", "CSS Gradient Generator", "Design", "Generate linear, radial, conic & text CSS gradients from hex color stops", false, "Angle", "135deg", "#f43f5e, #8b5cf6, #06b6d4", "135deg")
+    add_t(mut t, "css-shadow", "CSS Layered Box Shadow", "Design", "Generate smooth multi-layer CSS box-shadow tokens (all | sm | md | lg | glow)", false, "", "", "all")
+    add_t(mut t, "type-scale", "Modular Type Scale", "Design", "Generate px & rem typography scales from base size and ratio (e.g. 1.25)", false, "Scale ratio (1.2 / 1.25 / 1.333 / 1.618)", "1.25", "16", "1.25")
+    add_t(mut t, "aspect-ratio", "Aspect Ratio Calculator", "Design", "Calculate simplified aspect ratio (16:9), GCD & scaled resolutions", false, "", "", "1920x1080")
+
+    // 10. Utilities (10)
+    add_t(mut t, "base-convert", "Number Base & Byte Converter", "Utilities", "Convert integers (dec, 0x hex, 0b bin, 0o oct) across radices and KiB/MiB/GiB", false, "", "", "0x100000")
+    add_t(mut t, "unit-convert", "Unit Converter", "Utilities", "Convert Temperature (C/F/K), Length (m/km/mi/ft/in), and Mass (kg/g/lb/oz)", false, "", "", "100 km")
+    add_t(mut t, "timestamp-convert", "Unix Timestamp ↔ RFC3339", "Utilities", "Convert between Unix epoch seconds/milliseconds and ISO-8601 UTC timestamps", false, "", "", "1798761600")
+    add_t(mut t, "duration-calc", "Duration Calculator", "Utilities", "Convert seconds or HH:MM:SS into days, hours, minutes, seconds & ms", false, "", "", "9045")
+    add_t(mut t, "math-stats", "Statistics Calculator", "Utilities", "Compute count, sum, mean, median, min, max, std dev, P90, P95 & P99", false, "", "", "12, 15, 18, 22, 22, 25, 31, 45, 98")
+    add_t(mut t, "roman-convert", "Roman Numeral Converter", "Utilities", "Convert between integers (1..3999) and Roman numerals (e.g. 2027 ↔ MMXXVII)", false, "", "", "2027")
+    add_t(mut t, "morse-encode", "Text to Morse Code", "Utilities", "Encode alphanumeric text into International Morse Code", false, "", "", "HELLO BLOOD")
+    add_t(mut t, "morse-decode", "Morse Code to Text", "Utilities", "Decode International Morse Code back to text (/ for spaces)", false, "", "", ".... . .-.. .-.. --- / -... .-.. --- --- -..")
+    add_t(mut t, "nato-phonetic", "NATO Phonetic Speller", "Utilities", "Spell any code, ID, or phrase in the NATO phonetic alphabet", false, "", "", "BLOOD-30")
+    add_t(mut t, "lorem-gen", "Lorem Ipsum Generator", "Utilities", "Generate N deterministic paragraphs of Lorem Ipsum placeholder text", false, "", "", "3")
+
+    // 11. Business (5)
+    add_t(mut t, "margin-calc", "Profit Margin & Markup", "Business", "Calculate gross profit, gross margin %, and markup % from 'cost, revenue'", false, "", "", "42, 120")
+    add_t(mut t, "loan-calc", "Loan / EMI Calculator", "Business", "Calculate monthly payment, total cost & interest from 'principal, rate%, months'", false, "", "", "25000, 6.5, 60")
+    add_t(mut t, "discount-calc", "Discount & Tax Calculator", "Business", "Calculate savings, subtotal, tax & final price from 'price, discount%, tax%'", false, "", "", "149.99, 20, 8.25")
+    add_t(mut t, "compound-interest", "Compound Interest", "Business", "Compute future value & interest gain from 'principal, rate%, years, comp/yr'", false, "", "", "10000, 7.5, 10, 12")
+    add_t(mut t, "invoice-html", "Printable HTML Invoice", "Business", "Turn 'Item, Qty, Price' CSV lines into a clean printable HTML invoice", false, "Invoice title", "INVOICE #2027-01", "Blood Architecture Review, 4, 250\nWASM Security Cage, 1, 1200\nCLI Packaging, 2, 175", "INVOICE #2027-01")
+
+    // 12. Social & Generators (5)
+    add_t(mut t, "qr-svg", "QR Code Generator (SVG)", "Social", "Generate scannable QR codes (Reed-Solomon ECC-L, up to 78 bytes) as crisp SVG", false, "", "", "https://github.com/build-on-blood/awesome-blood")
+    add_t(mut t, "utm-builder", "UTM Campaign URL Builder", "Social", "Build clean tracked URLs (option: source, medium, campaign, term, content)", false, "source, medium, campaign", "github, social, launch", "https://hemokit.dev", "github, awesome-blood, v02-launch")
+    add_t(mut t, "og-tags", "OpenGraph & Twitter Meta Tags", "Social", "Generate OG + Twitter Card HTML meta tags (format: title | desc | url | img)", false, "", "", "HemoKit | 133 Zero-Capability Offline Blood Tools | https://hemokit.dev | https://hemokit.dev/og.png")
+    add_t(mut t, "svg-badge", "SVG Status Badge Maker", "Social", "Generate shields.io-style crisp SVG badges (format: label | message | #color)", false, "", "", "Blood | caps: [] · 0 WASM imports | #e11d48")
+    add_t(mut t, "ascii-table", "CSV to Markdown Table", "Social", "Convert CSV rows into a clean aligned Markdown pipe table", false, "", "", "Target,Size,Capabilities\nWebAssembly,0-imports,caps: []\nNative CLI,5 MB,Fs+Stdio\nDesktop App,6 MB,GPU UI")
+
+    // 13. Audio & Media (8)
+    add_t(mut t, "audio-tone-wav", "Audio Tone & Noise Synthesizer", "Audio", "Synthesize sine, square, triangle, sawtooth or white-noise WAV (freq Hz, sec)", false, "Waveform (sine|square|triangle|saw|noise)", "sine", "440, 1.5", "sine")
+    add_t(mut t, "audio-sfx-wav", "Procedural SFX Generator (WAV)", "Audio", "Generate ready-to-use sound effects: chime, coin, laser, alert, chord, sweep", false, "", "", "chime")
+    add_t(mut t, "wav-inspect", "WAV Audio Inspector", "Audio", "Inspect WAV sample rate, duration, peak dBFS, RMS dBFS & clipping count", true)
+    add_t(mut t, "wav-normalize", "WAV Audio Normalizer", "Audio", "Peak-normalize any WAV audio file to a target dBFS level (default -1.0 dB)", true, "Target peak dBFS", "-1.0", "", "-1.0")
+    add_t(mut t, "wav-reverse", "WAV Audio Reverser", "Audio", "Reverse any WAV audio clip frame-by-frame locally", true)
+    add_t(mut t, "wav-to-flac", "Convert WAV to Lossless FLAC", "Audio", "Encode a WAV file to RFC 9639 lossless FLAC inside caps: [] Blood", true)
+    add_t(mut t, "flac-inspect", "FLAC Stream Inspector", "Audio", "Inspect FLAC sample rate, channels, bit depth & exact sample duration", true)
+    add_t(mut t, "flac-to-wav", "Convert FLAC to WAV", "Audio", "Decode lossless 16-bit FLAC back to playable WAV locally", true)
+
+    t
+}
+
+pub fn list_tools_json() -> str {
+    let tools = list_tools()
+    let b = std.bytes.Bytes.new()
+    b.push_str("[")
+    for i in 0..tools.len() {
+        if i > 0 { b.push_str(",") }
+        let t = tools[i].clone()
+        b.push_str("{\"id\":")
+        push_json_str(mut b, t.id)
+        b.push_str(",\"name\":")
+        push_json_str(mut b, t.name)
+        b.push_str(",\"category\":")
+        push_json_str(mut b, t.category)
+        b.push_str(",\"description\":")
+        push_json_str(mut b, t.description)
+        b.push_str(",\"is_binary\":")
+        b.push_str(if t.is_binary { "true" } else { "false" })
+        b.push_str(",\"is_multi\":")
+        b.push_str(if t.is_multi { "true" } else { "false" })
+        b.push_str(",\"arg_label\":")
+        push_json_str(mut b, t.arg_label)
+        b.push_str(",\"arg_placeholder\":")
+        push_json_str(mut b, t.arg_placeholder)
+        b.push_str(",\"sample_input\":")
+        push_json_str(mut b, t.sample_input)
+        b.push_str(",\"sample_arg\":")
+        push_json_str(mut b, t.sample_arg)
+        b.push_str("}")
+    }
+    b.push_str("]")
+    bytes_to_str(b)
+}
+
+pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34)
+    let raw = std.bytes.of_str(s)
+    for i in 0..raw.len() {
+        let c = raw[i]
+        if c == 34 { out.push_str("\\\"") }
+        else if c == 92 { out.push_str("\\\\") }
+        else if c == 10 { out.push_str("\\n") }
+        else if c == 13 { out.push_str("\\r") }
+        else if c == 9 { out.push_str("\\t") }
+        else if c < 32 {
+            out.push_str("\\u00")
+            out.push_byte(std.enc.hex_digit_lower((c / 16).to_u64()))
+            out.push_byte(std.enc.hex_digit_lower((c % 16).to_u64()))
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte(34)
+}
+
+pub fn run_tool_bytes(tool_id: str, input: [u8], arg: str) -> ToolOutput fails { ToolError } {
+    match tool_id {
+        // PDF & Multi-File
+        "pdf-merge" => pdf_merge_tool(input)?
+        "pdf-inspect" => pdf_inspect_tool(input)?
+        "pdf-extract-text" => pdf_extract_text_tool(input)?
+        "pdf-split" => pdf_split_tool(input, arg)?
+        "zip-create" => zip_create_tool(input)?
+        "batch-scrub-zip" => batch_scrub_zip_tool(input)?
+        "batch-hash" => batch_hash_tool(input)?
+        // Audio
+        "wav-inspect" => wav_inspect_tool(input)?
+        "wav-normalize" => wav_normalize_tool(input, arg)?
+        "wav-reverse" => wav_reverse_tool(input)?
+        "wav-to-flac" => wav_to_flac_tool(input)?
+        "flac-inspect" => flac_inspect_tool(input)?
+        "flac-to-wav" => flac_to_wav_tool(input)?
+        // Images
+        "img-inspect" => img_inspect_tool(input)?
+        "img-resize" => img_resize_tool(input, arg)?
+        "img-crop" => img_crop_tool(input, arg)?
+        "img-to-png" => img_convert_tool(input, "png", arg)?
+        "img-to-jpeg" => img_convert_tool(input, "jpeg", arg)?
+        "img-to-bmp" => img_convert_tool(input, "bmp", arg)?
+        "img-to-gif" => img_convert_tool(input, "gif", arg)?
+        "img-grayscale" => img_filter_tool(input, "grayscale")?
+        "img-invert" => img_filter_tool(input, "invert")?
+        "img-flip-h" => img_filter_tool(input, "flip-h")?
+        "img-flip-v" => img_filter_tool(input, "flip-v")?
+        "img-rotate-90" => img_filter_tool(input, "rotate-90")?
+        "img-rotate-180" => img_filter_tool(input, "rotate-180")?
+        "img-palette" => img_palette_tool(input)?
+        "svg-to-png" => svg_to_png_tool(input, arg)?
+        "png-scrub" => png_scrub(input)?
+        "png-inspect" => png_inspect(input)?
+        "jpeg-scrub" => jpeg_scrub(input)?
+        "jpeg-inspect" => jpeg_inspect(input)?
+        // Archives / Files / Binaries
+        "zip-inspect" => zip_inspect_tool(input)?
+        "zip-extract" => zip_extract_tool(input, arg)?
+        "tar-inspect" => tar_inspect_tool(input)?
+        "gzip-compress" => gzip_compress_tool(input)
+        "gzip-decompress" => gzip_decompress_tool(input)?
+        "zstd-compress" => zstd_compress_tool(input)
+        "zstd-decompress" => zstd_decompress_tool(input)?
+        "file-magic" => file_magic_tool(input)
+        "bin-inspect" => bin_inspect_tool(input)?
+        "bin-strings" => bin_strings_tool(input, arg)
+        "gguf-inspect" => gguf_inspect_tool(input)?
+        // Binary-capable Data & Crypto
+        "cbor-decode" => cbor_decode_tool(input)?
+        "msgpack-decode" => msgpack_decode_tool(input)?
+        "sri-hash" => sri_hash_tool(input)
+        "hash-digest" => hash_digest_bytes(input)
+        "hmac-sha256" => hmac_sha256_bytes(input, arg)?
+        "base64-encode" => base64_encode_bytes(input, arg)
+        "base32-encode" => text_out(std.enc.base32_str(input, .Standard), "Encoded ${input.len} bytes to RFC 4648 Base32")
+        "hex-encode" => text_out(std.enc.hex_str(input), "Encoded ${input.len} bytes to lowercase hex")
+        "hexdump" => hexdump_bytes(input, arg)
+        _ => {
+            let text = std.text.from_utf8_slice(input) catch {
+                std.Malformed { at } => fail ToolError { message: "Tool '$tool_id' expects UTF-8 text (invalid UTF-8 at byte $at)" }
+            }
+            run_tool_text(tool_id, text, arg)?
+        }
+    }
+}
+
+pub fn run_tool_text(tool_id: str, input: str, arg: str) -> ToolOutput fails { ToolError } {
+    match tool_id {
+        // Data
+        "json-format" => json_format(input, arg)?
+        "json-minify" => json_minify(input)?
+        "json-keys" => json_keys(input)?
+        "json-escape" => json_escape_tool(input)
+        "json-unescape" => json_unescape_tool(input)?
+        "yaml-format" => yaml_format_tool(input)?
+        "toml-format" => toml_format_tool(input)?
+        "toml-to-json" => toml_to_json_tool(input)?
+        "xml-format" => xml_format_tool(input, false)?
+        "xml-minify" => xml_format_tool(input, true)?
+        "csv-to-json" => csv_to_json(input, arg)?
+        "json-to-csv" => json_to_csv(input)?
+        "env-to-json" => env_to_json_tool(input)
+        "query-to-json" => query_to_json_tool(input)?
+        "url-parse" => url_parse_tool(input)?
+        "html-escape" => text_out(html_escape(input), "Escaped HTML entities")
+        "html-unescape" => text_out(html_unescape(input), "Decoded HTML entities")
+        // Privacy & Security
+        "svg-sanitize" => svg_sanitize(input)
+        "pii-redact" => pii_redact(input, arg)
+        "password-strength" => password_strength_tool(input)
+        "csp-builder" => csp_builder_tool(input, arg)
+        "pem-inspect" => pem_inspect_tool(input)?
+        "caesar-rot13" => caesar_rot13_tool(input, arg)
+        // Crypto & Encoding
+        "jwt-decode" => jwt_decode(input)?
+        "base64-decode" => base64_decode_tool(input, arg)?
+        "base32-decode" => base32_decode_tool(input)?
+        "hex-decode" => hex_decode_tool(input)?
+        "url-encode" => {
+            let out = ""
+            std.url.encode_component(mut out, input)
+            text_out(move out, "RFC 3986 percent-encoded")
+        }
+        "url-decode" => {
+            let out = ""
+            std.url.decode_component(input, mut out) catch {
+                std.Malformed { at } => fail ToolError { message: "Invalid percent-encoding at byte $at" }
+            }
+            text_out(move out, "Percent-decoded")
+        }
+        // Developer
+        "regex-test" => regex_test_tool(input, arg)?
+        "regex-extract" => regex_extract_tool(input, arg)?
+        "regex-replace" => regex_replace_tool(input, arg)?
+        "mermaid-to-svg" => mermaid_to_svg_tool(input, arg)?
+        "mermaid-to-text" => mermaid_to_text_tool(input)?
+        "semver-check" => semver_check_tool(input, arg)?
+        "semver-sort" => semver_sort_tool(input)?
+        "ansi-strip" => ansi_strip_tool(input)
+        "sql-format" => sql_format_tool(input)
+        "curl-to-fetch" => curl_to_fetch_tool(input)?
+        "http-status" => http_status_tool(input)
+        "mime-lookup" => mime_lookup_tool(input)
+        "unicode-inspect" => unicode_inspect_tool(input)
+        "chmod-calc" => chmod_calc(input)?
+        "cidr-calc" => cidr_calc(input)?
+        "cron-explain" => cron_explain(input)?
+        // Text
+        "text-stats" => text_stats(input)
+        "case-convert" => case_convert(input, arg)
+        "lines-clean" => lines_clean(input, arg)
+        "text-diff" => text_diff(input, arg)
+        "md-to-html" => ToolOutput {
+            text: md_to_html(input),
+            bytes: [],
+            is_binary: false,
+            mime: "text/html",
+            ext: "html",
+            report: "Rendered GitHub-Flavored Markdown to HTML",
+        }
+        "text-wrap" => text_wrap_tool(input, arg)
+        "line-prefix-suffix" => line_prefix_suffix_tool(input, arg)
+        "extract-entities" => extract_entities_tool(input)
+        // Design
+        "color-convert" => color_convert(input, arg)?
+        "color-palette" => color_palette_tool(input)?
+        "css-gradient" => css_gradient_tool(input, arg)?
+        "css-shadow" => css_shadow_tool(input)
+        "type-scale" => type_scale_tool(input, arg)
+        "aspect-ratio" => aspect_ratio_tool(input)?
+        // Utilities
+        "base-convert" => base_convert(input)?
+        "unit-convert" => unit_convert_tool(input)?
+        "timestamp-convert" => timestamp_convert_tool(input)?
+        "duration-calc" => duration_calc_tool(input)?
+        "math-stats" => math_stats_tool(input)?
+        "roman-convert" => roman_convert_tool(input)?
+        "morse-encode" => morse_encode_tool(input)
+        "morse-decode" => morse_decode_tool(input)
+        "nato-phonetic" => nato_phonetic_tool(input)
+        "lorem-gen" => lorem_gen_tool(input)
+        // Business
+        "margin-calc" => margin_calc_tool(input)?
+        "loan-calc" => loan_calc_tool(input)?
+        "discount-calc" => discount_calc_tool(input)?
+        "compound-interest" => compound_interest_tool(input)?
+        "invoice-html" => invoice_html_tool(input, arg)?
+        // Social & Generators
+        "qr-svg" => qr_svg_tool(input)?
+        "utm-builder" => utm_builder_tool(input, arg)?
+        "og-tags" => og_tags_tool(input)
+        "svg-badge" => svg_badge_tool(input)
+        "ascii-table" => ascii_table_tool(input)?
+        // Audio
+        "audio-tone-wav" => audio_tone_wav_tool(input, arg)?
+        "audio-sfx-wav" => audio_sfx_wav_tool(input)?
+        // Delegate binary-capable tools when invoked via text
+        "pdf-merge" | "zip-create" | "batch-scrub-zip" | "batch-hash" |
+        "wav-inspect" | "wav-normalize" | "wav-reverse" | "wav-to-flac" | "flac-inspect" | "flac-to-wav" |
+        "svg-to-png" | "hash-digest" | "hmac-sha256" | "base64-encode" | "base32-encode" |
+        "hex-encode" | "hexdump" | "sri-hash" | "cbor-decode" | "msgpack-decode" |
+        "gzip-compress" | "zstd-compress" | "file-magic" | "bin-strings" |
+        "png-scrub" | "png-inspect" | "jpeg-scrub" | "jpeg-inspect" |
+        "pdf-inspect" | "pdf-extract-text" | "pdf-split" |
+        "img-inspect" | "img-resize" | "img-crop" | "img-to-png" | "img-to-jpeg" |
+        "img-to-bmp" | "img-to-gif" | "img-grayscale" | "img-invert" | "img-flip-h" |
+        "img-flip-v" | "img-rotate-90" | "img-rotate-180" | "img-palette" |
+        "zip-inspect" | "zip-extract" | "tar-inspect" | "gzip-decompress" | "zstd-decompress" |
+        "bin-inspect" | "gguf-inspect" => {
+            let v = std.bytes.of_str(input)
+            run_tool_bytes(tool_id, v.view_of(), arg)?
+        }
+        _ => fail ToolError { message: "Unknown tool '$tool_id'. Run 'list' to see available tools." }
+    }
+}

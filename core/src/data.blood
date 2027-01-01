@@ -1,0 +1,334 @@
+namespace hemokit_core
+
+pub fn json_format(input: str, arg: str) -> ToolOutput fails { ToolError } {
+    let trimmed = arg.trim()
+    let indent: u64 = if trimmed.is_empty() {
+        2
+    } else {
+        std.num.parse_u64(trimmed) catch {
+            std.Malformed { .. } => fail ToolError { message: "Indent must be a non-negative integer" }
+            std.Overflow { .. } => fail ToolError { message: "Indent is too large" }
+        }
+    }
+    let opts = std.json.PrettyOptions { indent: indent }
+    let formatted = std.json.format_pretty_with(input, opts) catch {
+        std.json.Bad { .. } => fail ToolError { message: "Invalid JSON input" }
+    }
+    let report = "Valid JSON · ${formatted.len()} bytes (indent $indent)"
+    text_out(move formatted, move report)
+}
+
+pub fn json_minify(input: str) -> ToolOutput fails { ToolError } {
+    let raw = std.bytes.of_str(input)
+    let val = std.json.decode_value_bytes(raw.view_of(), 128) catch {
+        std.json.Bad { .. } => fail ToolError { message: "Invalid JSON input" }
+    }
+    let mini = val.encode()
+    let orig_len = input.len()
+    let new_len = mini.len()
+    let saved = if orig_len > new_len { orig_len - new_len } else { 0 }
+    let report = "Minified: $orig_len -> $new_len bytes (saved $saved bytes)"
+    text_out(move mini, move report)
+}
+
+priv fn collect_json_paths(v: std.json.Value, prefix: str, mut lines: Vec<str>) {
+    match v {
+        std.json.Value.Null => lines.push("$prefix : null")
+        std.json.Value.Bool { value } => {
+            let b = if value { "true" } else { "false" }
+            lines.push("$prefix : bool = $b")
+        }
+        std.json.Value.Number { value } => lines.push("$prefix : number = ${std.text.show(value)}")
+        std.json.Value.Str { value } => lines.push("$prefix : string = \"$value\"")
+        std.json.Value.List { items } => {
+            if items.len() == 0 {
+                lines.push("$prefix : array[0]")
+            } else {
+                for i in 0..items.len() {
+                    let child = if prefix.is_empty() { "[$i]" } else { "$prefix[$i]" }
+                    collect_json_paths(items[i], child, mut lines)
+                }
+            }
+        }
+        std.json.Value.Object { keys, values } => {
+            if keys.len() == 0 {
+                lines.push("$prefix : object{0}")
+            } else {
+                for i in 0..keys.len() {
+                    let k = keys[i]
+                    let child = if prefix.is_empty() { k.clone() } else { "$prefix.$k" }
+                    collect_json_paths(values[i], child, mut lines)
+                }
+            }
+        }
+    }
+}
+
+pub fn json_keys(input: str) -> ToolOutput fails { ToolError } {
+    let raw = std.bytes.of_str(input)
+    let val = std.json.decode_value_bytes(raw.view_of(), 128) catch {
+        std.json.Bad { .. } => fail ToolError { message: "Invalid JSON input" }
+    }
+    let lines: Vec<str> = []
+    collect_json_paths(val, "", mut lines)
+    let count = lines.len()
+    let out = std.text.join(lines, "\n")
+    text_out(move out, "Extracted $count leaf path(s)")
+}
+
+pub fn parse_csv_rows(input: str, delim: u8) -> Vec<Vec<str>> {
+    let raw = std.bytes.of_str(input)
+    let rows: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let cell = std.bytes.Bytes.new()
+    let in_quotes = false
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw[i]
+        if in_quotes {
+            if c == 34 {
+                if i + 1 < raw.len() && raw[i + 1] == 34 {
+                    cell.push_byte(34)
+                    i += 2
+                } else {
+                    in_quotes = false
+                    i += 1
+                }
+            } else {
+                cell.push_byte(c)
+                i += 1
+            }
+        } else {
+            if c == 34 && cell.is_empty() {
+                in_quotes = true
+                i += 1
+            } else if c == delim {
+                let s = bytes_to_str(cell)
+                row.push(move s)
+                cell.clear()
+                i += 1
+            } else if c == 13 {
+                if i + 1 < raw.len() && raw[i + 1] == 10 {
+                    i += 2
+                } else {
+                    i += 1
+                }
+                let s = bytes_to_str(cell)
+                row.push(move s)
+                cell.clear()
+                rows.push(move row)
+                row = []
+            } else if c == 10 {
+                let s = bytes_to_str(cell)
+                row.push(move s)
+                cell.clear()
+                rows.push(move row)
+                row = []
+                i += 1
+            } else {
+                cell.push_byte(c)
+                i += 1
+            }
+        }
+    }
+    if !cell.is_empty() || !row.is_empty() {
+        let s = bytes_to_str(cell)
+        row.push(move s)
+        rows.push(move row)
+    }
+    rows
+}
+
+pub fn csv_to_json(input: str, arg: str) -> ToolOutput fails { ToolError } {
+    let delim: u8 = if arg.is_empty() { 44 } else { arg.byte(0) }
+    let rows = parse_csv_rows(input, delim)
+    if rows.len() < 1 {
+        fail ToolError { message: "CSV input is empty" }
+    }
+    let headers = rows[0].clone()
+    let out = std.bytes.Bytes.new()
+    out.push_str("[\n")
+    let obj_count: u64 = 0
+    for r in 1..rows.len() {
+        let row = rows[r].clone()
+        if row.len() == 1 && row[0].trim().is_empty() {
+            continue
+        }
+        if obj_count > 0 {
+            out.push_str(",\n")
+        }
+        out.push_str("  {\n")
+        for c in 0..headers.len() {
+            if c > 0 {
+                out.push_str(",\n")
+            }
+            out.push_str("    ")
+            push_json_str(mut out, headers[c])
+            out.push_str(": ")
+            let val = if c < row.len() { row[c].clone() } else { "" }
+            push_json_str(mut out, val)
+        }
+        out.push_str("\n  }")
+        obj_count += 1
+    }
+    out.push_str("\n]")
+    let text = out.to_str() catch { std.Malformed { .. } => "[]" }
+    text_out(move text, "Converted $obj_count row(s) with ${headers.len()} column(s)")
+}
+
+priv fn push_csv_field(mut out: std.bytes.Bytes, s: str) {
+    let needs_quote = s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")
+    if !needs_quote {
+        out.push_str(s)
+        return
+    }
+    out.push_byte(34)
+    let raw = std.bytes.of_str(s)
+    for i in 0..raw.len() {
+        let c = raw[i]
+        if c == 34 {
+            out.push_str("\"\"")
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte(34)
+}
+
+priv fn json_val_to_csv_cell(v: std.json.Value) -> str {
+    match v {
+        std.json.Value.Null => ""
+        std.json.Value.Bool { value } => if value { "true" } else { "false" }
+        std.json.Value.Number { value } => std.text.show(value)
+        std.json.Value.Str { value } => value.clone()
+        _ => v.encode()
+    }
+}
+
+pub fn json_to_csv(input: str) -> ToolOutput fails { ToolError } {
+    let raw = std.bytes.of_str(input)
+    let root = std.json.decode_value_bytes(raw.view_of(), 64) catch {
+        std.json.Bad { .. } => fail ToolError { message: "Invalid JSON input" }
+    }
+    let items: Vec<std.json.Value> = match root {
+        std.json.Value.List { items } => {
+            let v: Vec<std.json.Value> = []
+            for i in 0..items.len() {
+                v.push(items[i].clone())
+            }
+            v
+        }
+        _ => fail ToolError { message: "Expected a JSON array of objects" }
+    }
+    if items.len() == 0 {
+        return text_out("", "Empty JSON array")
+    }
+    let cols: Vec<str> = []
+    for i in 0..items.len() {
+        match items[i] {
+            std.json.Value.Object { keys, .. } => {
+                for k_i in 0..keys.len() {
+                    let k = keys[k_i]
+                    if !cols.contains(k) {
+                        cols.push(k.clone())
+                    }
+                }
+            }
+            _ => fail ToolError { message: "Item $i is not a JSON object" }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    for c in 0..cols.len() {
+        if c > 0 { out.push_byte(44) }
+        push_csv_field(mut out, cols[c])
+    }
+    out.push_byte(10)
+    for i in 0..items.len() {
+        for c in 0..cols.len() {
+            if c > 0 { out.push_byte(44) }
+            let cell = items[i].get(cols[c]) catch {
+                NotFound { .. } => std.json.Value.Null
+            }
+            push_csv_field(mut out, json_val_to_csv_cell(cell))
+        }
+        out.push_byte(10)
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Exported ${items.len()} row(s) x ${cols.len()} column(s)")
+}
+
+pub fn url_parse_tool(input: str) -> ToolOutput fails { ToolError } {
+    let trimmed = input.trim()
+    let u = std.url.parse(trimmed) catch {
+        std.Malformed { at } => fail ToolError { message: "Invalid URL at byte $at" }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("Href:     ")
+    out.push_str(u.href())
+    out.push_str("\nOrigin:   ")
+    out.push_str(u.origin())
+    out.push_str("\nScheme:   ")
+    out.push_str(u.scheme)
+    out.push_str("\nHost:     ")
+    out.push_str(u.host)
+    if u.port is .Some(p) {
+        out.push_str("\nPort:     ")
+        out.push_u64(p.to_u64())
+    }
+    out.push_str("\nPath:     ")
+    out.push_str(u.path)
+    if u.query is .Some(q) {
+        out.push_str("\nQuery:    ")
+        out.push_str(q)
+        let params = std.url.QueryParams.parse(q) catch {
+            std.Malformed { .. } => std.url.QueryParams.new()
+        }
+        if params.len() > 0 {
+            out.push_str("\n\nQuery Parameters (${params.len()}):")
+            let entries = params.entries()
+            for i in 0..entries.len {
+                out.push_str("\n  ")
+                out.push_str(entries[i].key)
+                out.push_str(" = ")
+                out.push_str(entries[i].value)
+            }
+        }
+    }
+    if u.fragment is .Some(f) {
+        out.push_str("\nFragment: #")
+        out.push_str(f)
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Parsed valid URL")
+}
+
+pub fn html_escape(input: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let raw = std.bytes.of_str(input)
+    for i in 0..raw.len() {
+        let c = raw[i]
+        if c == 38 {
+            out.push_str("&amp;")
+        } else if c == 60 {
+            out.push_str("&lt;")
+        } else if c == 62 {
+            out.push_str("&gt;")
+        } else if c == 34 {
+            out.push_str("&quot;")
+        } else if c == 39 {
+            out.push_str("&#39;")
+        } else {
+            out.push_byte(c)
+        }
+    }
+    bytes_to_str(out)
+}
+
+pub fn html_unescape(input: str) -> str {
+    let s1 = input.replace("&quot;", "\"")
+    let s2 = s1.replace("&#39;", "'")
+    let s3 = s2.replace("&apos;", "'")
+    let s4 = s3.replace("&lt;", "<")
+    let s5 = s4.replace("&gt;", ">")
+    s5.replace("&amp;", "&")
+}

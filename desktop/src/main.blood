@@ -1,0 +1,370 @@
+namespace hemokit_desktop
+
+pub enum Msg {
+    SelectTool { index: u64 },
+    SetCategory { cat: str },
+    SearchChanged { text: str },
+    InputChanged { text: str },
+    ArgChanged { text: str },
+    RunTool,
+    LoadSample,
+    ChainOutput,
+    ClearAll,
+}
+
+pub struct AppState {
+    pub tools: Vec<hemokit_core.ToolMeta>
+    pub selected: u64
+    pub category: str
+    pub search: str
+    pub input: str
+    pub arg: str
+    pub output: str
+    pub report: str
+    pub is_error: bool
+}
+
+pub fn init_state() -> AppState {
+    let tools = hemokit_core.list_tools()
+    let start_idx: u64 = 0
+    for i in 0..tools.len() {
+        if tools[i].id == "json-format" {
+            start_idx = i
+            break
+        }
+    }
+    let sample_in = if start_idx < tools.len() { tools[start_idx].sample_input.clone() } else { "" }
+    let sample_arg = if start_idx < tools.len() { tools[start_idx].sample_arg.clone() } else { "" }
+    let total = tools.len()
+    let s = AppState {
+        tools: move tools,
+        selected: start_idx,
+        category: "All",
+        search: "",
+        input: move sample_in,
+        arg: move sample_arg,
+        output: "",
+        report: "Ready · $total zero-capability (caps: []) tools loaded",
+        is_error: false,
+    }
+    exec_selected(mut s)
+    s
+}
+
+priv fn exec_selected(mut s: AppState) {
+    if s.selected >= s.tools.len() { return }
+    let tool = s.tools[s.selected].clone()
+    let res = hemokit_core.run_tool_text(tool.id, s.input, s.arg) catch {
+        hemokit_core.ToolError { message } => {
+            s.output = ""
+            s.report = "Error: $message"
+            s.is_error = true
+            return
+        }
+    }
+    s.is_error = false
+    if res.is_binary {
+        s.output = "[Binary output: ${res.bytes.len()} bytes (${res.mime}) — use the CLI or Web PWA to save binary files]"
+    } else {
+        s.output = res.text.clone()
+    }
+    s.report = res.report.clone()
+}
+
+priv fn matches_filter(t: hemokit_core.ToolMeta, cat: str, q: str) -> bool {
+    if cat != "All" && t.category != cat {
+        return false
+    }
+    let needle = std.text.ascii_lower_str(q.trim())
+    if needle.is_empty() {
+        return true
+    }
+    std.text.ascii_lower_str(t.id).contains(needle) ||
+        std.text.ascii_lower_str(t.name).contains(needle) ||
+        std.text.ascii_lower_str(t.description).contains(needle)
+}
+
+pub fn on(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match move msg {
+        Msg.SelectTool { index } => {
+            if index < s.tools.len() {
+                s.selected = index
+                s.input = s.tools[index].sample_input.clone()
+                s.arg = s.tools[index].sample_arg.clone()
+                if !s.input.is_empty() {
+                    exec_selected(mut s)
+                } else {
+                    s.output = ""
+                    s.report = "Selected ${s.tools[index].name} (caps: [])"
+                    s.is_error = false
+                }
+            }
+        }
+        Msg.SetCategory { cat } => {
+            s.category = move cat
+        }
+        Msg.SearchChanged { text } => {
+            s.search = move text
+        }
+        Msg.InputChanged { text } => {
+            s.input = move text
+            exec_selected(mut s)
+        }
+        Msg.ArgChanged { text } => {
+            s.arg = move text
+            exec_selected(mut s)
+        }
+        Msg.RunTool => {
+            exec_selected(mut s)
+        }
+        Msg.LoadSample => {
+            if s.selected < s.tools.len() {
+                s.input = s.tools[s.selected].sample_input.clone()
+                s.arg = s.tools[s.selected].sample_arg.clone()
+                exec_selected(mut s)
+            }
+        }
+        Msg.ChainOutput => {
+            if !s.output.is_empty() {
+                s.input = s.output.clone()
+                exec_selected(mut s)
+            }
+        }
+        Msg.ClearAll => {
+            s.input = ""
+            s.output = ""
+            s.report = "Cleared"
+            s.is_error = false
+        }
+    }
+}
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let bg_app = ui.Color.from_rgb(0x090b10, 1.0)
+    let bg_panel = ui.Color.from_rgb(0x111520, 1.0)
+    let bg_card = ui.Color.from_rgb(0x171c2b, 1.0)
+    let bg_hover = ui.Color.from_rgb(0x212940, 1.0)
+    let border_c = ui.Color.from_rgb(0x242b3d, 1.0)
+    let accent = ui.Color.from_rgb(0xe11d48, 1.0)
+    let accent_hover = ui.Color.from_rgb(0xf43f5e, 1.0)
+    let txt_main = ui.Color.from_rgb(0xedf1f7, 1.0)
+    let txt_muted = ui.Color.from_rgb(0x94a0b8, 1.0)
+    let ok_bg = ui.Color.from_rgb(0x0f2e24, 1.0)
+    let ok_txt = ui.Color.from_rgb(0x6ee7b7, 1.0)
+    let err_bg = ui.Color.from_rgb(0x3a141a, 1.0)
+    let err_txt = ui.Color.from_rgb(0xfca5a5, 1.0)
+
+    let root_st = v.style(ui.Style { bg: .Some(bg_app) })
+    let side_st = v.style(ui.Style {
+        bg: .Some(bg_panel),
+        border: .Some(border_c),
+        border_w: 1.0,
+        pad: ui.Insets.all(14.0),
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(txt_main),
+        font: ui.Font.sized(18.0, ui.FACE_BOLD),
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(txt_muted),
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+    })
+    let badge_st = v.style(ui.Style {
+        bg: .Some(ok_bg),
+        color: .Some(ok_txt),
+        radius: 999.0,
+        pad: ui.Insets.xy(10.0, 4.0),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+    })
+    let chip_st = v.style(ui.Style {
+        bg: .Some(bg_card),
+        hover_bg: .Some(bg_hover),
+        color: .Some(txt_muted),
+        radius: 8.0,
+        pad: ui.Insets.xy(9.0, 5.0),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+    })
+    let chip_active_st = v.style(ui.Style {
+        bg: .Some(accent),
+        hover_bg: .Some(accent_hover),
+        color: .Some(txt_main),
+        radius: 8.0,
+        pad: ui.Insets.xy(9.0, 5.0),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+    })
+    let item_st = v.style(ui.Style {
+        bg: .Some(bg_panel),
+        hover_bg: .Some(bg_card),
+        color: .Some(txt_main),
+        radius: 8.0,
+        pad: ui.Insets.xy(10.0, 8.0),
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR),
+    })
+    let item_sel_st = v.style(ui.Style {
+        bg: .Some(accent),
+        hover_bg: .Some(accent_hover),
+        color: .Some(txt_main),
+        radius: 8.0,
+        pad: ui.Insets.xy(10.0, 8.0),
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
+    })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(bg_card),
+        hover_bg: .Some(bg_hover),
+        border: .Some(border_c),
+        border_w: 1.0,
+        color: .Some(txt_main),
+        radius: 8.0,
+        pad: ui.Insets.xy(12.0, 7.0),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+    })
+    let btn_pri_st = v.style(ui.Style {
+        bg: .Some(accent),
+        hover_bg: .Some(accent_hover),
+        color: .Some(txt_main),
+        radius: 8.0,
+        pad: ui.Insets.xy(14.0, 7.0),
+        font: ui.Font.sized(12.0, ui.FACE_BOLD),
+    })
+    let panel_card_st = v.style(ui.Style {
+        bg: .Some(bg_panel),
+        border: .Some(border_c),
+        border_w: 1.0,
+        radius: 10.0,
+        pad: ui.Insets.all(12.0),
+    })
+    let mono_st = v.style(ui.Style {
+        color: .Some(txt_main),
+        font: ui.Font.sized(12.5, ui.FACE_MONO),
+    })
+    let label_st = v.style(ui.Style {
+        color: .Some(txt_muted),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+    })
+    let banner_st = if s.is_error {
+        v.style(ui.Style {
+            bg: .Some(err_bg),
+            color: .Some(err_txt),
+            radius: 8.0,
+            pad: ui.Insets.xy(12.0, 8.0),
+            font: ui.Font.sized(12.0, ui.FACE_MONO),
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(ok_bg),
+            color: .Some(ok_txt),
+            radius: 8.0,
+            pad: ui.Insets.xy(12.0, 8.0),
+            font: ui.Font.sized(12.0, ui.FACE_MONO),
+        })
+    }
+
+    v.row("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        // Left Sidebar
+        v.col("sidebar", ui.Box { w: ui.Sizing.fixed(290.0), h: .Fill, gap: 10.0, style: side_st }) { mut v =>
+            v.row("brand", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("brand_t", "HemoKit", title_st)
+                v.text("brand_b", "caps: [] · Native", badge_st)
+            }
+            v.text("brand_sub", "${s.tools.len()} offline Blood utilities (12 categories)", sub_st)
+
+            v.field("search", "Search tools...", s.search, ui.FieldSpec {}) { move t => Msg.SearchChanged { text: move t } }
+
+            // Category chips (all 12 Jellykit categories)
+            v.row("cats1", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                v.button_styled("cat_all", "All", if s.category == "All" { chip_active_st } else { chip_st }, Msg.SetCategory { cat: "All" })
+                v.button_styled("cat_pdf", "PDF", if s.category == "PDF" { chip_active_st } else { chip_st }, Msg.SetCategory { cat: "PDF" })
+                v.button_styled("cat_img", "Images", if s.category == "Images" { chip_active_st } else { chip_st }, Msg.SetCategory { cat: "Images" })
+                v.button_styled("cat_priv", "Privacy", if s.category == "Privacy" { chip_active_st } else { chip_st }, Msg.SetCategory { cat: "Privacy" })
+            }
+            v.row("cats2", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                v.button_styled("cat_files", "Files", if s.category == "Files" { chip_active_st } else { chip_st }, Msg.SetCategory { cat: "Files" })
+                v.button_styled("cat_data", "Data", if s.category == "Data" { chip_active_st } else { chip_st }, Msg.SetCategory { cat: "Data" })
+                v.button_styled("cat_cry", "Crypto", if s.category == "Crypto" { chip_active_st } else { chip_st }, Msg.SetCategory { cat: "Crypto" })
+                v.button_styled("cat_dev", "Dev", if s.category == "Developer" { chip_active_st } else { chip_st }, Msg.SetCategory { cat: "Developer" })
+            }
+            v.row("cats3", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                v.button_styled("cat_txt", "Text", if s.category == "Text" { chip_active_st } else { chip_st }, Msg.SetCategory { cat: "Text" })
+                v.button_styled("cat_des", "Design", if s.category == "Design" { chip_active_st } else { chip_st }, Msg.SetCategory { cat: "Design" })
+                v.button_styled("cat_util", "Utils", if s.category == "Utilities" { chip_active_st } else { chip_st }, Msg.SetCategory { cat: "Utilities" })
+                v.button_styled("cat_biz", "Biz", if s.category == "Business" { chip_active_st } else { chip_st }, Msg.SetCategory { cat: "Business" })
+                v.button_styled("cat_soc", "Social", if s.category == "Social" { chip_active_st } else { chip_st }, Msg.SetCategory { cat: "Social" })
+                v.button_styled("cat_aud", "Audio", if s.category == "Audio" { chip_active_st } else { chip_st }, Msg.SetCategory { cat: "Audio" })
+            }
+
+            // Scrollable tool list
+            v.scroll("tool_scroll", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+                for i in 0..s.tools.len() {
+                    let t = s.tools[i].clone()
+                    if matches_filter(t, s.category, s.search) {
+                        let st = if i == s.selected { item_sel_st } else { item_st }
+                        v.button_styled("tool_$i", t.name, st, Msg.SelectTool { index: i })
+                    }
+                }
+            }
+        }
+
+        // Right Workbench
+        v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            let tool = s.tools[s.selected].clone()
+
+            v.row("wb_head", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+                v.col("wb_titles", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                    v.text("wb_name", "${tool.name}  [${tool.category}]", title_st)
+                    v.text("wb_desc", tool.description, sub_st)
+                }
+                v.row("wb_btns", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                    v.button_styled("btn_sample", "Sample", btn_st, Msg.LoadSample)
+                    v.button_styled("btn_chain", "Chain", btn_st, Msg.ChainOutput)
+                    v.button_styled("btn_clear", "Clear", btn_st, Msg.ClearAll)
+                    v.button_styled("btn_run", "Run", btn_pri_st, Msg.RunTool)
+                }
+            }
+
+            // Report banner
+            v.text("report", s.report, banner_st)
+
+            // Optional argument field
+            if !tool.arg_label.is_empty() {
+                v.col("arg_box", ui.Box { w: .Fill, gap: 6.0, style: panel_card_st }) { mut v =>
+                    v.text("arg_lbl", tool.arg_label, label_st)
+                    v.field("arg_in", tool.arg_placeholder, s.arg, ui.FieldSpec {}) { move a => Msg.ArgChanged { text: move a } }
+                }
+            }
+
+            // Input card
+            v.col("in_card", ui.Box { w: .Fill, gap: 8.0, style: panel_card_st }) { mut v =>
+                v.text("in_lbl", "INPUT (${s.input.len()} bytes)", label_st)
+                v.field("in_field", "Type or paste input...", s.input, ui.FieldSpec {}) { move t => Msg.InputChanged { text: move t } }
+            }
+
+            // Output card (scrollable monospace lines)
+            v.col("out_card", ui.Box { w: .Fill, h: .Fill, gap: 8.0, style: panel_card_st }) { mut v =>
+                v.text("out_lbl", "OUTPUT (${s.output.len()} bytes)", label_st)
+                v.scroll("out_scroll", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+                    let lines = s.output.lines()
+                    if lines.is_empty() {
+                        v.text("out_empty", "(empty output)", sub_st)
+                    } else {
+                        for idx in 0..lines.len() {
+                            v.text("ol_$idx", lines[idx], mono_st)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.app.run("HemoKit — Zero-Capability Blood Toolbox", 1140.0, 740.0, init_state(), draw, on)
+    }
+}
+
+test "desktop state init and tool switching" {
+    let s = init_state()
+    assert(s.tools.len() >= 115)
+    assert(!s.is_error)
+    assert(s.output.contains("\"HemoKit\""))
+}

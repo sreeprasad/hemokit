@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#e11d48" />
+  <title>HemoKit — Zero-Capability Blood Toolbox</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand" id="homeBtn" role="button" tabindex="0">
+      <img src="./icon.svg" alt="HemoKit" class="brand-icon" />
+      <div>
+        <div class="brand-title">HemoKit <span class="ver">v0.3.0</span></div>
+        <div class="brand-sub">Built on Blood · <code>caps: []</code></div>
+      </div>
+    </div>
+
+    <div class="search-wrap">
+      <input id="searchInput" type="search" placeholder="Search 133 tools across 13 categories… (press /)" autocomplete="off" />
+    </div>
+
+    <div class="top-actions">
+      <button id="auditBadge" class="pill pill-pending" title="Inspect live WebAssembly import proof">
+        Loading WASM…
+      </button>
+      <button id="offlineBadge" class="pill pill-neutral" title="Offline PWA Cache Status">
+        Offline Cache…
+      </button>
+      <button id="installBtn" class="btn btn-primary hidden">Install App</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- Landing / Catalog View -->
+    <section id="catalogView" class="catalog">
+      <div class="hero">
+        <h1>Every utility you need. <span class="accent">Mathematically offline.</span></h1>
+        <p id="heroSubtitle">
+          120+ offline-first tools across all 12 categories — PDF, Images, Privacy/CDR, Files, Data, Crypto, Developer, Text, Design, Utilities, Business &amp; Social — compiled from one
+          <strong>Blood <code>caps: []</code></strong> core to zero-import WebAssembly, native CLI, and native desktop app.
+          Your files never leave this tab.
+        </p>
+        <div class="cat-bar" id="catBar"></div>
+      </div>
+      <div id="toolGrid" class="tool-grid"></div>
+    </section>
+
+    <!-- Active Tool Workbench -->
+    <section id="workbenchView" class="workbench hidden">
+      <div class="wb-header">
+        <button id="backBtn" class="btn btn-ghost">← All Tools</button>
+        <div class="wb-title-block">
+          <div class="wb-title-row">
+            <h2 id="wbTitle"></h2>
+            <span id="wbCat" class="tag"></span>
+            <span id="wbBinBadge" class="tag tag-warn hidden">Binary File Mode</span>
+          </div>
+          <p id="wbDesc" class="wb-desc"></p>
+        </div>
+        <div class="wb-controls">
+          <label class="toggle-label">
+            <input type="checkbox" id="autoRunToggle" checked />
+            <span>Auto-run</span>
+          </label>
+          <button id="sampleBtn" class="btn btn-ghost">Load Sample</button>
+          <button id="clearBtn" class="btn btn-ghost">Clear</button>
+          <button id="runBtn" class="btn btn-primary">Run Tool</button>
+        </div>
+      </div>
+
+      <div id="argRow" class="arg-row hidden">
+        <label id="argLabel" for="argInput"></label>
+        <input id="argInput" type="text" />
+      </div>
+
+      <div id="interactiveBar" class="interactive-bar hidden"></div>
+
+      <div id="reportBanner" class="report-banner hidden"></div>
+
+      <div class="panes">
+        <div class="pane">
+          <div class="pane-head">
+            <span id="inputPaneLabel">Input</span>
+            <div class="pane-actions">
+              <label class="btn btn-sm btn-ghost file-btn">
+                <span id="openFileLabel">Open File</span>
+                <input id="fileInput" type="file" hidden />
+              </label>
+            </div>
+          </div>
+          <div id="dropZone" class="drop-zone">
+            <textarea id="inputArea" spellcheck="false" placeholder="Paste text here or drag &amp; drop any file (PNG, JPEG, PDF, WAV, FLAC, ZIP, SVG, JSON)…"></textarea>
+            <div id="fileCard" class="file-card hidden">
+              <div class="file-card-icon">📄</div>
+              <div id="fileCardName" class="file-card-name"></div>
+              <div id="fileCardMeta" class="file-card-meta"></div>
+              <div id="cropStage" class="crop-stage hidden">
+                <img id="inputPreviewImg" class="img-preview" alt="Input preview" draggable="false" />
+                <div id="cropRect" class="crop-rect hidden"></div>
+              </div>
+              <div id="cropHint" class="crop-hint hidden">Drag on the image to select crop rectangle</div>
+              <button id="clearFileBtn" class="btn btn-sm btn-ghost">Use Text Input Instead</button>
+            </div>
+            <div id="multiFileCard" class="multi-file-card hidden">
+              <div class="multi-head">
+                <span id="multiCount">0 files queued</span>
+                <div class="pane-actions">
+                  <label class="btn btn-sm btn-primary file-btn">
+                    + Add Files
+                    <input id="multiFileInput" type="file" multiple hidden />
+                  </label>
+                  <button id="clearMultiBtn" class="btn btn-sm btn-ghost">Clear Queue</button>
+                </div>
+              </div>
+              <div id="multiList" class="multi-list"></div>
+              <div class="multi-hint">Drag &amp; drop multiple files anywhere here · Use ↑ / ↓ to reorder before running</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="pane">
+          <div class="pane-head">
+            <span>Output</span>
+            <div class="pane-actions">
+              <button id="swapBtn" class="btn btn-sm btn-ghost" title="Send output back into input to chain tools">↺ Chain to Input</button>
+              <button id="copyBtn" class="btn btn-sm btn-ghost">Copy</button>
+              <button id="downloadBtn" class="btn btn-sm btn-primary">Download</button>
+            </div>
+          </div>
+          <div class="out-wrap">
+            <div id="visualPreviewBox" class="visual-preview hidden"></div>
+            <textarea id="outputArea" readonly spellcheck="false" placeholder="Result appears here…"></textarea>
+            <div id="binaryOutCard" class="file-card hidden">
+              <div id="binaryOutIcon" class="file-card-icon">🛡️</div>
+              <div id="binaryOutTitle" class="file-card-name">Output File Ready</div>
+              <div id="binaryOutMeta" class="file-card-meta"></div>
+              <img id="outputPreviewImg" class="img-preview hidden" alt="Output preview" />
+              <audio id="outputAudioPlayer" class="audio-player hidden" controls></audio>
+              <button id="downloadBinBtn" class="btn btn-primary">Download File</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Live WASM Security Audit Modal -->
+  <dialog id="auditDialog" class="audit-dialog">
+    <div class="audit-head">
+      <h3>Live WebAssembly Capability Audit</h3>
+      <button id="closeAuditBtn" class="btn btn-sm btn-ghost">✕</button>
+    </div>
+    <p class="audit-sub">
+      Verified live in your browser using <code>WebAssembly.Module.imports(mod)</code>.
+      Zero imports means the Blood engine physically cannot call <code>fetch</code>, XHR, WebSockets, DOM, or storage APIs.
+    </p>
+    <pre id="auditDetails" class="audit-pre"></pre>
+  </dialog>
+
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,823 @@
+namespace hemokit_core
+
+priv fn read_u32_be(b: [u8], at: u64) -> u32 {
+    let b0 = b[at].to_u32()
+    let b1 = b[at + 1].to_u32()
+    let b2 = b[at + 2].to_u32()
+    let b3 = b[at + 3].to_u32()
+    (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+priv fn read_u16_be(b: [u8], at: u64) -> u16 {
+    let b0 = b[at].to_u16()
+    let b1 = b[at + 1].to_u16()
+    (b0 << 8) | b1
+}
+
+priv fn is_png_sig(b: [u8]) -> bool {
+    if b.len < 8 { return false }
+    b[0] == 137 && b[1] == 80 && b[2] == 78 && b[3] == 71 && b[4] == 13 && b[5] == 10 && b[6] == 26 && b[7] == 10
+}
+
+priv fn chunk_type_str(b: [u8], at: u64) -> str {
+    let v = std.bytes.Bytes.new()
+    v.push_byte(b[at])
+    v.push_byte(b[at + 1])
+    v.push_byte(b[at + 2])
+    v.push_byte(b[at + 3])
+    v.to_str() catch { std.Malformed { .. } => "????" }
+}
+
+priv fn is_safe_png_chunk(tag: str) -> bool {
+    match tag {
+        "IHDR" | "PLTE" | "IDAT" | "IEND" | "tRNS" | "gAMA" | "cHRM" | "sRGB" | "iCCP" | "sBIT" | "bKGD" | "pHYs" | "acTL" | "fcTL" | "fdAT" => true
+        _ => false
+    }
+}
+
+pub fn png_inspect(input: [u8]) -> ToolOutput fails { ToolError } {
+    if !is_png_sig(input) {
+        fail ToolError { message: "Input is not a valid PNG file (missing 8-byte PNG signature)" }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("PNG Forensic Inspection (${input.len} bytes)\n")
+    out.push_str("========================================\n")
+    let pos: u64 = 8
+    let chunks: u64 = 0
+    let metadata_chunks: u64 = 0
+    let iend_end: u64 = 0
+    while pos + 12 <= input.len {
+        let length = read_u32_be(input, pos).to_u64()
+        let tag = chunk_type_str(input, pos + 4)
+        let total = 12 + length
+        if pos + total > input.len {
+            out.push_str("  [TRUNCATED] $tag claims $length bytes at offset $pos\n")
+            break
+        }
+        chunks += 1
+        let safe = is_safe_png_chunk(tag)
+        if !safe {
+            metadata_chunks += 1
+        }
+        let status = if safe { "KEEP" } else { "STRIP (metadata/private)" }
+        out.push_str("  #$chunks  $tag  $length bytes  [$status]")
+        if tag == "IHDR" && length >= 13 {
+            let w = read_u32_be(input, pos + 8)
+            let h = read_u32_be(input, pos + 12)
+            let depth = input[pos + 16]
+            let ctype = input[pos + 17]
+            out.push_str("  (${w}x${h}, depth=$depth, color_type=$ctype)")
+        }
+        if tag == "tEXt" || tag == "iTXt" {
+            let preview_len = if length > 80 { 80 } else { length }
+            let preview = std.bytes.Bytes.new()
+            for j in 0..preview_len {
+                let ch = input[pos + 8 + j]
+                if ch >= 32 && ch <= 126 {
+                    preview.push_byte(ch)
+                } else {
+                    preview.push_byte(32)
+                }
+            }
+            let ps = bytes_to_str(preview)
+            out.push_str("  \"$ps\"")
+        }
+        out.push_byte(10)
+        pos += total
+        if tag == "IEND" {
+            iend_end = pos
+            break
+        }
+    }
+    let trailing = if iend_end > 0 && input.len > iend_end { input.len - iend_end } else { 0 }
+    if trailing > 0 {
+        out.push_str("\nWARNING: $trailing trailing byte(s) after IEND (potential appended polyglot payload)\n")
+    }
+    out.push_str("\nSummary: $chunks chunk(s), $metadata_chunks removable metadata/private chunk(s), $trailing trailing byte(s).\n")
+    let text = bytes_to_str(out)
+    text_out(move text, "Inspected $chunks PNG chunks · $metadata_chunks metadata · $trailing trailing bytes")
+}
+
+pub fn png_scrub(input: [u8]) -> ToolOutput fails { ToolError } {
+    if !is_png_sig(input) {
+        fail ToolError { message: "Input is not a valid PNG file (missing 8-byte PNG signature)" }
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..8 {
+        out.push_byte(input[i])
+    }
+    let pos: u64 = 8
+    let kept: u64 = 0
+    let stripped: u64 = 0
+    let stripped_names: Vec<str> = []
+    let saw_iend = false
+    let iend_end: u64 = 0
+    while pos + 12 <= input.len {
+        let length = read_u32_be(input, pos).to_u64()
+        let tag = chunk_type_str(input, pos + 4)
+        let total = 12 + length
+        if pos + total > input.len {
+            fail ToolError { message: "Malformed PNG: truncated chunk '$tag' at offset $pos" }
+        }
+        if is_safe_png_chunk(tag) {
+            for j in 0..total {
+                out.push_byte(input[pos + j])
+            }
+            kept += 1
+        } else {
+            stripped += 1
+            stripped_names.push(tag.clone())
+        }
+        pos += total
+        if tag == "IEND" {
+            saw_iend = true
+            iend_end = pos
+            break
+        }
+    }
+    if !saw_iend {
+        fail ToolError { message: "Malformed PNG: missing IEND terminator chunk" }
+    }
+    let trailing = if input.len > iend_end { input.len - iend_end } else { 0 }
+    let clean_vec = std.bytes.Bytes.into_vec(move out)
+    let saved = if input.len > clean_vec.len() { input.len - clean_vec.len() } else { 0 }
+    let names_joined = if stripped_names.is_empty() { "none" } else { std.text.join(stripped_names, ", ") }
+    let report = "PNG scrubbed (caps: []): ${input.len} -> ${clean_vec.len()} bytes (removed $saved B · $stripped chunk(s): $names_joined · $trailing trailing B · kept $kept safe chunks)"
+    binary_out(move clean_vec, "image/png", "png", move report)
+}
+
+priv fn jpeg_marker_name(m: u8) -> str {
+    if m == 216 { return "SOI (Start of Image)" }
+    if m == 217 { return "EOI (End of Image)" }
+    if m == 218 { return "SOS (Start of Scan)" }
+    if m == 219 { return "DQT (Quantization Table)" }
+    if m == 196 { return "DHT (Huffman Table)" }
+    if m == 192 { return "SOF0 (Baseline DCT)" }
+    if m == 194 { return "SOF2 (Progressive DCT)" }
+    if m == 221 { return "DRI (Restart Interval)" }
+    if m == 224 { return "APP0 (JFIF)" }
+    if m == 225 { return "APP1 (EXIF / GPS / XMP)" }
+    if m == 226 { return "APP2 (ICC Profile)" }
+    if m == 237 { return "APP13 (IPTC / Photoshop)" }
+    if m == 238 { return "APP14 (Adobe)" }
+    if m == 254 { return "COM (Comment)" }
+    if m >= 224 && m <= 239 {
+        let idx = (m - 224).to_u64()
+        return "APP$idx (Application Data)"
+    }
+    let hex_buf = [m]
+    "0xFF${std.enc.hex_str(hex_buf)}"
+}
+
+priv fn should_strip_jpeg_marker(m: u8) -> bool {
+    // Strip APP1 (EXIF/GPS/XMP), APP3..APP13 (vendor/IPTC/Photoshop), APP15, COM
+    // Keep APP0 (JFIF), APP2 (ICC color profile), APP14 (Adobe color transform)
+    if m == 225 { return true }
+    if m == 254 { return true }
+    if m >= 227 && m <= 237 { return true }
+    if m == 239 { return true }
+    false
+}
+
+pub fn jpeg_inspect(input: [u8]) -> ToolOutput fails { ToolError } {
+    if input.len < 4 || input[0] != 255 || input[1] != 216 {
+        fail ToolError { message: "Input is not a valid JPEG file (missing SOI 0xFFD8)" }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("JPEG Forensic Inspection (${input.len} bytes)\n")
+    out.push_str("=========================================\n")
+    out.push_str("  0xFFD8  SOI (Start of Image)\n")
+    let pos: u64 = 2
+    let risky: u64 = 0
+    while pos + 1 < input.len {
+        if input[pos] != 255 {
+            out.push_str("  [WARNING] Unexpected non-marker byte at offset $pos\n")
+            break
+        }
+        while pos < input.len && input[pos] == 255 {
+            pos += 1
+        }
+        if pos >= input.len { break }
+        let m = input[pos]
+        pos += 1
+        if m == 217 {
+            out.push_str("  0xFFD9  EOI (End of Image)\n")
+            break
+        }
+        if m == 218 {
+            out.push_str("  0xFFDA  SOS (Start of Scan — compressed image payload follows)\n")
+            break
+        }
+        if m >= 208 && m <= 215 {
+            continue
+        }
+        if pos + 2 > input.len { break }
+        let seg_len = read_u16_be(input, pos).to_u64()
+        if seg_len < 2 || pos + seg_len > input.len {
+            out.push_str("  [TRUNCATED] Marker ${jpeg_marker_name(m)} claims $seg_len bytes\n")
+            break
+        }
+        let strip = should_strip_jpeg_marker(m)
+        if strip { risky += 1 }
+        let tag = if strip { "STRIP (metadata)" } else { "KEEP" }
+        out.push_str("  ${jpeg_marker_name(m)}  $seg_len bytes  [$tag]\n")
+        pos += seg_len
+    }
+    out.push_str("\nSummary: $risky removable metadata segment(s) detected (EXIF/GPS/XMP/IPTC/COM).\n")
+    let text = bytes_to_str(out)
+    text_out(move text, "Inspected JPEG · $risky removable metadata segment(s)")
+}
+
+pub fn jpeg_scrub(input: [u8]) -> ToolOutput fails { ToolError } {
+    if input.len < 4 || input[0] != 255 || input[1] != 216 {
+        fail ToolError { message: "Input is not a valid JPEG file (missing SOI 0xFFD8)" }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(255)
+    out.push_byte(216)
+    let pos: u64 = 2
+    let stripped: u64 = 0
+    let stripped_bytes: u64 = 0
+    let stripped_names: Vec<str> = []
+    while pos + 1 < input.len {
+        if input[pos] != 255 {
+            fail ToolError { message: "Malformed JPEG: expected marker 0xFF at offset $pos" }
+        }
+        while pos < input.len && input[pos] == 255 {
+            pos += 1
+        }
+        if pos >= input.len { break }
+        let m = input[pos]
+        pos += 1
+        if m == 218 {
+            // Copy SOS + scan data up to final EOI (0xFFD9), dropping trailing polyglot bytes after EOI
+            out.push_byte(255)
+            out.push_byte(218)
+            let scan_end = input.len
+            let k = input.len
+            while k >= pos + 2 {
+                if input[k - 2] == 255 && input[k - 1] == 217 {
+                    scan_end = k
+                    break
+                }
+                k -= 1
+            }
+            for j in pos..scan_end {
+                out.push_byte(input[j])
+            }
+            if input.len > scan_end {
+                stripped_bytes += input.len - scan_end
+            }
+            break
+        }
+        if m == 217 {
+            out.push_byte(255)
+            out.push_byte(217)
+            break
+        }
+        if m >= 208 && m <= 215 {
+            out.push_byte(255)
+            out.push_byte(m)
+            continue
+        }
+        if pos + 2 > input.len {
+            fail ToolError { message: "Malformed JPEG: truncated segment length at offset $pos" }
+        }
+        let seg_len = read_u16_be(input, pos).to_u64()
+        if seg_len < 2 || pos + seg_len > input.len {
+            fail ToolError { message: "Malformed JPEG: invalid segment length $seg_len at offset $pos" }
+        }
+        if should_strip_jpeg_marker(m) {
+            stripped += 1
+            stripped_bytes += seg_len + 2
+            stripped_names.push(jpeg_marker_name(m))
+        } else {
+            out.push_byte(255)
+            out.push_byte(m)
+            for j in 0..seg_len {
+                out.push_byte(input[pos + j])
+            }
+        }
+        pos += seg_len
+    }
+    let clean_vec = std.bytes.Bytes.into_vec(move out)
+    let names = if stripped_names.is_empty() { "none" } else { std.text.join(stripped_names, ", ") }
+    let report = "JPEG scrubbed (caps: []): ${input.len} -> ${clean_vec.len()} bytes (stripped $stripped_bytes B · $stripped segment(s): $names)"
+    binary_out(move clean_vec, "image/jpeg", "jpg", move report)
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+priv fn eq_ascii_ci(bytes: [u8], at: u64, needle: str) -> bool {
+    let n = std.bytes.of_str(needle)
+    if at + n.len() > bytes.len { return false }
+    for i in 0..n.len() {
+        if ascii_lower_byte(bytes[at + i]) != ascii_lower_byte(n[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn find_ascii_ci(bytes: [u8], from: u64, needle: str) -> Option<u64> {
+    let n = std.bytes.of_str(needle)
+    if n.len() == 0 || from + n.len() > bytes.len { return .None }
+    let limit = bytes.len - n.len()
+    let i = from
+    while i <= limit {
+        if eq_ascii_ci(bytes, i, needle) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn strip_tag_block(input: str, open_tag: str, close_tag: str, mut removed: u64) -> str {
+    let raw = std.bytes.of_str(input)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < raw.len() {
+        if eq_ascii_ci(raw.view_of(), i, open_tag) {
+            removed += 1
+            if find_ascii_ci(raw.view_of(), i + open_tag.len(), close_tag) is .Some(end_pos) {
+                i = end_pos + close_tag.len()
+            } else {
+                break
+            }
+        } else {
+            out.push_byte(raw[i])
+            i += 1
+        }
+    }
+    bytes_to_str(out)
+}
+
+priv fn is_ident_char(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45 || b == 58
+}
+
+pub fn svg_sanitize(input: str) -> ToolOutput {
+    let removed_blocks: u64 = 0
+    let s1 = strip_tag_block(input, "<script", "</script>", mut removed_blocks)
+    let s2 = strip_tag_block(s1, "<foreignobject", "</foreignobject>", mut removed_blocks)
+    let s3 = strip_tag_block(s2, "<iframe", "</iframe>", mut removed_blocks)
+    let s4 = strip_tag_block(s3, "<object", "</object>", mut removed_blocks)
+
+    // Strip on*= event handlers and javascript:/data:text/html/http(s) external href attributes inside tags
+    let raw = std.bytes.of_str(s4)
+    let out = std.bytes.Bytes.new()
+    let removed_attrs: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == 60 {
+            // Find end of tag '>'
+            let end = i + 1
+            let q: u8 = 0
+            while end < raw.len() {
+                let c = raw[end]
+                if q != 0 {
+                    if c == q { q = 0 }
+                } else {
+                    if c == 34 || c == 39 { q = c }
+                    else if c == 62 { break }
+                }
+                end += 1
+            }
+            if end >= raw.len() {
+                out.push_byte(raw[i])
+                i += 1
+                continue
+            }
+            // Copy tag name (preserve leading '/' on closing tags like </svg>)
+            out.push_byte(60)
+            let p = i + 1
+            if p < end && raw[p] == 47 {
+                out.push_byte(47)
+                p += 1
+            }
+            while p < end && raw[p] != 32 && raw[p] != 9 && raw[p] != 10 && raw[p] != 13 && raw[p] != 47 {
+                out.push_byte(raw[p])
+                p += 1
+            }
+            // Process attributes inside tag
+            while p < end {
+                while p < end && (raw[p] == 32 || raw[p] == 9 || raw[p] == 10 || raw[p] == 13) {
+                    p += 1
+                }
+                if p >= end { break }
+                if raw[p] == 47 {
+                    out.push_byte(47)
+                    p += 1
+                    continue
+                }
+                let attr_start = p
+                while p < end && is_ident_char(raw[p]) {
+                    p += 1
+                }
+                let attr_name_end = p
+                let ws_after = p
+                while p < end && (raw[p] == 32 || raw[p] == 9 || raw[p] == 10 || raw[p] == 13) {
+                    p += 1
+                }
+                let val_start = p
+                let val_end = p
+                if p < end && raw[p] == 61 {
+                    p += 1
+                    while p < end && (raw[p] == 32 || raw[p] == 9 || raw[p] == 10 || raw[p] == 13) {
+                        p += 1
+                    }
+                    if p < end && (raw[p] == 34 || raw[p] == 39) {
+                        let qc = raw[p]
+                        val_start = p + 1
+                        p += 1
+                        while p < end && raw[p] != qc {
+                            p += 1
+                        }
+                        val_end = p
+                        if p < end { p += 1 }
+                    } else {
+                        val_start = p
+                        while p < end && raw[p] != 32 && raw[p] != 9 && raw[p] != 10 && raw[p] != 13 && raw[p] != 47 {
+                            p += 1
+                        }
+                        val_end = p
+                    }
+                } else {
+                    p = ws_after
+                }
+                let name_len = attr_name_end - attr_start
+                let is_event = name_len >= 3 && ascii_lower_byte(raw[attr_start]) == 111 && ascii_lower_byte(raw[attr_start + 1]) == 110
+                let is_href = eq_ascii_ci(raw.view_of(), attr_start, "href") && name_len == 4 || eq_ascii_ci(raw.view_of(), attr_start, "xlink:href") && name_len == 10
+                let dangerous_val = false
+                if val_end > val_start {
+                    let v_b = std.bytes.Bytes.new()
+                    for k in val_start..val_end {
+                        let ch = raw[k]
+                        if ch > 32 { v_b.push_byte(ascii_lower_byte(ch)) }
+                    }
+                    let vs = bytes_to_str(v_b)
+                    if vs.starts_with("javascript:") || vs.starts_with("vbscript:") || vs.starts_with("data:text/html") {
+                        dangerous_val = true
+                    }
+                    if is_href && (vs.starts_with("http://") || vs.starts_with("https://") || vs.starts_with("//")) {
+                        dangerous_val = true
+                    }
+                }
+                if is_event || dangerous_val {
+                    removed_attrs += 1
+                } else {
+                    out.push_byte(32)
+                    for k in attr_start..p {
+                        out.push_byte(raw[k])
+                    }
+                }
+            }
+            out.push_byte(62)
+            i = end + 1
+        } else {
+            out.push_byte(raw[i])
+            i += 1
+        }
+    }
+    let clean = bytes_to_str(out)
+    text_out(move clean, "SVG disarmed (caps: []): removed $removed_blocks dangerous element(s) & $removed_attrs hazardous attribute(s)")
+}
+
+priv fn is_token_char(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45 || b == 46
+}
+
+priv fn is_email_char(b: u8) -> bool {
+    is_token_char(b) || b == 43
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+pub fn match_ipv4(raw: [u8], start: u64) -> Option<u64> {
+    let pos = start
+    for part in 0..4 {
+        let d_start = pos
+        let val: u64 = 0
+        while pos < raw.len && is_digit(raw[pos]) && pos - d_start < 3 {
+            val = val * 10 + (raw[pos] - 48).to_u64()
+            pos += 1
+        }
+        if pos == d_start || val > 255 { return .None }
+        if part < 3 {
+            if pos >= raw.len || raw[pos] != 46 { return .None }
+            pos += 1
+        }
+    }
+    if pos < raw.len && (is_digit(raw[pos]) || raw[pos] == 46) { return .None }
+    .Some(pos)
+}
+
+priv fn match_phone_or_card(raw: [u8], start: u64) -> Option<u64> {
+    if !is_digit(raw[start]) { return .None }
+    let pos = start
+    let digits: u64 = 0
+    let seps: u64 = 0
+    while pos < raw.len {
+        let c = raw[pos]
+        if is_digit(c) {
+            digits += 1
+            pos += 1
+        } else if (c == 45 || c == 32) && pos + 1 < raw.len && is_digit(raw[pos + 1]) {
+            seps += 1
+            pos += 1
+        } else {
+            break
+        }
+    }
+    // 10-digit phone with separators (e.g. 415-555-0199) or 13-19 digit card number
+    if (digits == 10 && seps >= 2) || (digits >= 13 && digits <= 19) {
+        return .Some(pos)
+    }
+    .None
+}
+
+pub fn pii_redact(input: str, arg: str) -> ToolOutput {
+    let custom = arg.trim()
+    let raw = std.bytes.of_str(input)
+    let out = std.bytes.Bytes.new()
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        let prev_ok = i == 0 || !is_token_char(raw[i - 1])
+        // 1. JWT: eyJ... . eyJ... . ...
+        if prev_ok && eq_ascii_ci(raw.view_of(), i, "eyJ") {
+            let p = i
+            let dots: u64 = 0
+            while p < raw.len() && is_token_char(raw[p]) {
+                if raw[p] == 46 { dots += 1 }
+                p += 1
+            }
+            if dots == 2 && p - i >= 24 {
+                out.push_str(if custom.is_empty() { "[REDACTED:JWT]" } else { custom })
+                count += 1
+                i = p
+                continue
+            }
+        }
+        // 2. API keys: sk-..., ghp_..., gho_..., AKIA..., xoxb-...
+        if prev_ok && (eq_ascii_ci(raw.view_of(), i, "sk-") || eq_ascii_ci(raw.view_of(), i, "ghp_") || eq_ascii_ci(raw.view_of(), i, "gho_") || eq_ascii_ci(raw.view_of(), i, "AKIA") || eq_ascii_ci(raw.view_of(), i, "xoxb-") || eq_ascii_ci(raw.view_of(), i, "xoxp-")) {
+            let p = i
+            while p < raw.len() && is_token_char(raw[p]) {
+                p += 1
+            }
+            if p - i >= 16 {
+                out.push_str(if custom.is_empty() { "[REDACTED:SECRET]" } else { custom })
+                count += 1
+                i = p
+                continue
+            }
+        }
+        // 3. Email address
+        if prev_ok && is_email_char(raw[i]) {
+            let p = i
+            while p < raw.len() && is_email_char(raw[p]) { p += 1 }
+            if p > i && p < raw.len() && raw[p] == 64 {
+                let d = p + 1
+                let has_dot = false
+                while d < raw.len() && is_token_char(raw[d]) {
+                    if raw[d] == 46 { has_dot = true }
+                    d += 1
+                }
+                if has_dot && d > p + 3 {
+                    out.push_str(if custom.is_empty() { "[REDACTED:EMAIL]" } else { custom })
+                    count += 1
+                    i = d
+                    continue
+                }
+            }
+        }
+        // 4. IPv4 address
+        if prev_ok && is_digit(raw[i]) {
+            if match_ipv4(raw.view_of(), i) is .Some(end_ip) {
+                out.push_str(if custom.is_empty() { "[REDACTED:IPV4]" } else { custom })
+                count += 1
+                i = end_ip
+                continue
+            }
+            if match_phone_or_card(raw.view_of(), i) is .Some(end_num) {
+                out.push_str(if custom.is_empty() { "[REDACTED:NUMBER]" } else { custom })
+                count += 1
+                i = end_num
+                continue
+            }
+        }
+        out.push_byte(raw[i])
+        i += 1
+    }
+    let clean = bytes_to_str(out)
+    text_out(move clean, "Redacted $count sensitive item(s)")
+}
+
+priv fn fnv1a_64(bytes: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for i in 0..bytes.len {
+        h = h ^ bytes[i].to_u64()
+        h = h.wrapping_mul(1099511628211)
+    }
+    h
+}
+
+priv fn crc32_ieee(bytes: [u8]) -> u32 {
+    let crc: u32 = 4294967295
+    for i in 0..bytes.len {
+        crc = crc ^ bytes[i].to_u32()
+        for _bit in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 3988292384
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc ^ 4294967295
+}
+
+priv fn u64_to_hex16(v: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 16
+    while i > 0 {
+        i -= 1
+        let shift = i * 4
+        let nib = (v >> shift) & 15
+        b.push_byte(std.enc.hex_digit_lower(nib))
+    }
+    bytes_to_str(b)
+}
+
+pub fn u32_to_hex8(v: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 8
+    while i > 0 {
+        i -= 1
+        let shift = (i * 4).to_u32()
+        let nib = ((v >> shift) & 15).to_u64()
+        b.push_byte(std.enc.hex_digit_lower(nib))
+    }
+    bytes_to_str(b)
+}
+
+pub fn hash_digest_bytes(input: [u8]) -> ToolOutput {
+    let s256 = std.crypto.sha256(input)
+    let s512 = std.crypto.sha512(input)
+    let fnv = fnv1a_64(input)
+    let crc = crc32_ieee(input)
+    let out = "Bytes:   ${input.len}\nSHA-256: ${std.enc.hex_str(s256)}\nSHA-512: ${std.enc.hex_str(s512)}\nFNV-1a:  ${u64_to_hex16(fnv)}\nCRC-32:  ${u32_to_hex8(crc)}"
+    text_out(move out, "Computed 4 digests over ${input.len} bytes")
+}
+
+pub fn hmac_sha256_bytes(input: [u8], key: str) -> ToolOutput fails { ToolError } {
+    if key.is_empty() {
+        fail ToolError { message: "Provide a secret key in the option field" }
+    }
+    let key_bytes = std.bytes.of_str(key)
+    let tag = std.crypto.hmac_sha256(key_bytes.view_of(), input)
+    let hex = std.enc.hex_str(tag)
+    let b64 = std.enc.base64_str(tag, .Standard)
+    let out = "HMAC-SHA256 (hex):    $hex\nHMAC-SHA256 (base64): $b64"
+    text_out(move out, "Signed ${input.len} bytes with HMAC-SHA256")
+}
+
+pub fn jwt_decode(input: str) -> ToolOutput fails { ToolError } {
+    let token = input.trim()
+    let parts = token.split(".")
+    if parts.len() != 3 {
+        fail ToolError { message: "Expected 3 dot-separated JWT segments (header.payload.signature), got ${parts.len()}" }
+    }
+    let h_raw = std.bytes.of_str(parts[0])
+    let p_raw = std.bytes.of_str(parts[1])
+    let h_bytes = std.enc.base64_decode_vec_with(h_raw.view_of(), .UrlNoPad, .Lenient) catch {
+        std.Malformed { .. } => fail ToolError { message: "Invalid Base64URL in JWT header" }
+    }
+    let p_bytes = std.enc.base64_decode_vec_with(p_raw.view_of(), .UrlNoPad, .Lenient) catch {
+        std.Malformed { .. } => fail ToolError { message: "Invalid Base64URL in JWT payload" }
+    }
+    let h_str = std.text.from_utf8(h_bytes) catch {
+        std.Malformed { .. } => fail ToolError { message: "JWT header is not UTF-8" }
+    }
+    let p_str = std.text.from_utf8(p_bytes) catch {
+        std.Malformed { .. } => fail ToolError { message: "JWT payload is not UTF-8" }
+    }
+    let h_pretty = std.json.format_pretty(h_str) catch { std.json.Bad { .. } => h_str.clone() }
+    let p_pretty = std.json.format_pretty(p_str) catch { std.json.Bad { .. } => p_str.clone() }
+    let out = "=== HEADER ===\n$h_pretty\n\n=== PAYLOAD ===\n$p_pretty\n\n=== SIGNATURE (Base64URL) ===\n${parts[2]}\n\nNote: Decoded offline (caps: []). Signature was not cryptographically verified."
+    text_out(move out, "Decoded JWT locally")
+}
+
+pub fn base64_encode_bytes(input: [u8], arg: str) -> ToolOutput {
+    let mode = std.text.ascii_lower_str(arg.trim())
+    let alpha = match mode {
+        "url" => std.enc.Base64.UrlNoPad
+        "nopad" => std.enc.Base64.StandardNoPad
+        _ => std.enc.Base64.Standard
+    }
+    let encoded = std.enc.base64_str(input, alpha)
+    text_out(move encoded, "Encoded ${input.len} bytes to Base64")
+}
+
+pub fn base64_decode_tool(input: str, arg: str) -> ToolOutput fails { ToolError } {
+    let cleaned = input.trim().replace("\n", "").replace("\r", "").replace(" ", "")
+    let raw = std.bytes.of_str(cleaned)
+    let mode = std.text.ascii_lower_str(arg.trim())
+    let alpha = if mode == "url" || cleaned.contains("-") || cleaned.contains("_") {
+        std.enc.Base64.UrlNoPad
+    } else {
+        std.enc.Base64.Standard
+    }
+    let decoded = std.enc.base64_decode_vec_with(raw.view_of(), alpha, .Lenient) catch {
+        std.Malformed { at } => fail ToolError { message: "Invalid Base64 at byte $at" }
+    }
+    let n = decoded.len()
+    let as_text = std.text.from_utf8_slice(decoded.view_of()) catch {
+        std.Malformed { .. } => {
+            let hex = std.enc.hex_str(decoded.view_of())
+            return text_out(move hex, "Decoded $n non-UTF-8 bytes (shown as hex)")
+        }
+    }
+    text_out(move as_text, "Decoded $n bytes from Base64")
+}
+
+pub fn base32_decode_tool(input: str) -> ToolOutput fails { ToolError } {
+    let cleaned = input.trim().replace(" ", "").replace("\n", "")
+    let raw = std.bytes.of_str(cleaned)
+    let decoded = std.enc.base32_decode_vec(raw.view_of(), .Standard) catch {
+        std.Malformed { .. } => std.enc.base32_decode_vec(raw.view_of(), .StandardNoPad) catch {
+            std.Malformed { at } => fail ToolError { message: "Invalid Base32 at byte $at" }
+        }
+    }
+    let n = decoded.len()
+    let as_text = std.text.from_utf8_slice(decoded.view_of()) catch {
+        std.Malformed { .. } => {
+            let hex = std.enc.hex_str(decoded.view_of())
+            return text_out(move hex, "Decoded $n non-UTF-8 bytes (shown as hex)")
+        }
+    }
+    text_out(move as_text, "Decoded $n bytes from Base32")
+}
+
+pub fn hex_decode_tool(input: str) -> ToolOutput fails { ToolError } {
+    let cleaned = input.trim().replace(" ", "").replace("\n", "").replace("\r", "").replace("\t", "")
+    let decoded = std.enc.hex_decode_vec(cleaned) catch {
+        std.Malformed { at } => fail ToolError { message: "Invalid hex at byte $at" }
+    }
+    let n = decoded.len()
+    let as_text = std.text.from_utf8_slice(decoded.view_of()) catch {
+        std.Malformed { .. } => {
+            let b64 = std.enc.base64_str(decoded.view_of(), .Standard)
+            return text_out(move b64, "Decoded $n binary bytes (shown as Base64)")
+        }
+    }
+    text_out(move as_text, "Decoded $n bytes from hex")
+}
+
+pub fn hexdump_bytes(input: [u8], arg: str) -> ToolOutput {
+    let max_bytes: u64 = std.num.parse_u64(arg.trim()) catch {
+        std.Malformed { .. } => 2048
+        std.Overflow { .. } => 2048
+    }
+    let limit = if input.len < max_bytes { input.len } else { max_bytes }
+    let out = std.bytes.Bytes.new()
+    let off: u64 = 0
+    while off < limit {
+        out.push_str(u32_to_hex8(off.to_u32()))
+        out.push_str("  ")
+        for j in 0..16 {
+            if j == 8 { out.push_byte(32) }
+            if off + j < limit {
+                let b = input[off + j]
+                out.push_byte(std.enc.hex_digit_lower((b / 16).to_u64()))
+                out.push_byte(std.enc.hex_digit_lower((b % 16).to_u64()))
+                out.push_byte(32)
+            } else {
+                out.push_str("   ")
+            }
+        }
+        out.push_str(" |")
+        for j in 0..16 {
+            if off + j < limit {
+                let b = input[off + j]
+                if b >= 32 && b <= 126 {
+                    out.push_byte(b)
+                } else {
+                    out.push_byte(46)
+                }
+            }
+        }
+        out.push_str("|\n")
+        off += 16
+    }
+    if input.len > limit {
+        out.push_str("... truncated at $limit of ${input.len} bytes ...\n")
+    }
+    let text = bytes_to_str(out)
+    text_out(move text, "Hexdump of $limit / ${input.len} bytes")
+}
