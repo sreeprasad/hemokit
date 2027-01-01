@@ -71,12 +71,13 @@ console.log(WebAssembly.Module.imports(mod));
 
 Output: `[]`
 
-## Deploy on Cloudflare Pages
+## Deploy on Cloudflare
 
-The `web/` folder contains all static files needed for hosting.
+`wrangler.jsonc` configures Cloudflare Workers Static Assets to serve `web/`.
 
-- Build command: *(leave empty)*
-- Build output directory: `web`
+```sh
+npx wrangler deploy
+```
 
 `web/_headers` sets the `application/wasm` MIME type, cache rules, and a `connect-src 'self'` Content Security Policy.
 
