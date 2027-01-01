@@ -1,4 +1,4 @@
-const CACHE_NAME = "hemokit-v0.3.1";
+const CACHE_NAME = "hemokit-v0.3.2";
 const ASSETS = [
   "./",
   "./index.html",

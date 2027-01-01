@@ -88,7 +88,7 @@ async function bootWasm() {
   $("searchInput").placeholder = `Search ${allTools.length} tools across ${catCount} categories… (press /)`;
   const heroP = $("heroSubtitle");
   if (heroP) {
-    heroP.innerHTML = `${allTools.length} offline-first tools across ${catCount} categories — PDF (including Multi-File Merge), Images (with interactive Crop &amp; Resize), Audio/FLAC, Privacy/CDR, Archives, Data, Crypto, Dev, Text, Design, Utilities, Business &amp; Social — compiled from one <strong>Blood <code>caps: []</code></strong> core.`;
+    heroP.innerHTML = `${allTools.length} offline tools across ${catCount} categories<br />PDF (including Multi File Merge), Images (with interactive Crop &amp; Resize), Audio/FLAC, Privacy/CDR, Archives, Data, Crypto, Dev, Text, Design, Utilities, Business &amp; Social, compiled from one <strong>Blood <code>caps: []</code></strong> core.`;
   }
 
   renderCategories();
