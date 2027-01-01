@@ -83,6 +83,15 @@ npx wrangler deploy
 
 `web/_headers` sets the `application/wasm` MIME type, cache rules, and a `connect-src 'self'` Content Security Policy.
 
+## Inspiration
+
+HemoKit was inspired by [Jellykit](https://jellykit.site/) by Abhinav Jha.
+
+How HemoKit is different:
+- Built in [Blood](https://github.com/anomalyco/blood) with compiler-enforced `caps: []` (the tool core cannot access the network, files, or OS).
+- Compiles to WebAssembly with 0 host imports (`WebAssembly.Module.imports(mod)` is `[]`), verifiable in the browser.
+- Builds a native CLI and optional native desktop app from the same core code alongside the offline web app.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
